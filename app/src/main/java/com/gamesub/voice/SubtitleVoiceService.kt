@@ -49,7 +49,6 @@ class SubtitleVoiceService : Service() {
     private lateinit var windowManager: WindowManager
     private lateinit var audioManager: AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
-
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
 
@@ -58,7 +57,7 @@ class SubtitleVoiceService : Service() {
     private var imageReader: ImageReader? = null
 
     private var subtitleBoxView: FrameLayout? = null
-    private var controlBarView: LinearLayout? = null
+    private var barContainerView: LinearLayout? = null
     private var liveTickerView: TextView? = null
     private lateinit var boxParams: WindowManager.LayoutParams
     private lateinit var barParams: WindowManager.LayoutParams
@@ -73,11 +72,9 @@ class SubtitleVoiceService : Service() {
     private var isBoxLocked = false
     private var lastSpokenText = ""
     private var pendingCandidateText = ""
-
     private var screenWidth = 1080
     private var screenHeight = 2400
     private var screenDensity = 320
-
     private var langCode = "AUTO"
     private var speechRate = 1.25f
     private var highContrastMode = true
@@ -99,11 +96,7 @@ class SubtitleVoiceService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                buildNotification(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            )
+            startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else {
             startForeground(NOTIFICATION_ID, buildNotification())
         }
@@ -123,7 +116,6 @@ class SubtitleVoiceService : Service() {
             setupRecognizer()
             initTtsEngine()
             setupOverlays()
-
             if (resultData != null && mediaProjection == null) {
                 startScreenCapture(resultCode, resultData)
             }
@@ -131,12 +123,9 @@ class SubtitleVoiceService : Service() {
         return START_NOT_STICKY
     }
 
-    // गेम खोलने पर Portrait <-> Landscape रोटेशन को अपने आप हैंडल करना
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        mainHandler.postDelayed({
-            handleScreenResize()
-        }, 250L)
+        mainHandler.postDelayed({ handleScreenResize() }, 250L)
     }
 
     private fun handleScreenResize() {
@@ -152,7 +141,6 @@ class SubtitleVoiceService : Service() {
             virtualDisplay?.resize(screenWidth, screenHeight, screenDensity)
             virtualDisplay?.setSurface(imageReader?.surface)
 
-            // नए ओरिएंटेशन (Landscape/Portrait) में बॉक्स को नीचे बीच में रीसेट करें
             subtitleBoxView?.let { box ->
                 boxParams.width = (screenWidth * 0.78).toInt()
                 boxParams.height = (screenHeight * 0.16).toInt().coerceAtLeast(110)
@@ -180,36 +168,24 @@ class SubtitleVoiceService : Service() {
         recognizer = if (langCode == "EN") {
             TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         } else {
-            // Devanagari Recognizer एक साथ Hindi और English दोनों अक्षर पहचानता है
             TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
         }
     }
 
-    // Anti-Freeze TTS इंजन (Watchdog के साथ)
     private fun initTtsEngine() {
         isTtsReady = false
         isSpeakingNow = false
-        try {
-            tts?.stop()
-            tts?.shutdown()
-        } catch (_: Exception) {}
+        try { tts?.stop(); tts?.shutdown() } catch (_: Exception) {}
 
         tts = TextToSpeech(applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = if (langCode == "HI") Locale("hi", "IN") else Locale.US
                 tts?.setSpeechRate(speechRate)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        isSpeakingNow = true
-                        lastSpeechStartMs = System.currentTimeMillis()
-                    }
-                    override fun onDone(utteranceId: String?) {
-                        isSpeakingNow = false
-                    }
+                    override fun onStart(id: String?) { isSpeakingNow = true; lastSpeechStartMs = System.currentTimeMillis() }
+                    override fun onDone(id: String?) { isSpeakingNow = false }
                     @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        isSpeakingNow = false
-                    }
+                    override fun onError(id: String?) { isSpeakingNow = false }
                 })
                 isTtsReady = true
             }
@@ -228,7 +204,7 @@ class SubtitleVoiceService : Service() {
         }
 
         val hintText = TextView(this).apply {
-            text = "सबटाइटल पर रखें • नीचे कोने से साइज़ बदलें"
+            text = "सबटाइटल पर रखें • कोने से साइज़ बदलें"
             textSize = 11f
             setTextColor(Color.parseColor("#CCFFFFFF"))
             gravity = Gravity.CENTER
@@ -242,91 +218,59 @@ class SubtitleVoiceService : Service() {
             setBackgroundColor(Color.parseColor("#00E676"))
             setPadding(14, 2, 14, 2)
         }
-        subtitleBoxView?.addView(
-            resizeHandle,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.END
-            )
-        )
+        subtitleBoxView?.addView(resizeHandle, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END))
 
-        val boxFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
 
         boxParams = WindowManager.LayoutParams(
-            (screenWidth * 0.80).toInt(),
-            (screenHeight * 0.15).toInt(),
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            boxFlags,
-            PixelFormat.TRANSLUCENT
+            (screenWidth * 0.80).toInt(), (screenHeight * 0.15).toInt(),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = (screenWidth * 0.10).toInt()
             y = (screenHeight * 0.74).toInt()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
 
-        var initX = 0
-        var initY = 0
-        var touchX = 0f
-        var touchY = 0f
-
-        subtitleBoxView?.setOnTouchListener { _, event ->
+        var initX = 0; var initY = 0; var touchX = 0f; var touchY = 0f
+        subtitleBoxView?.setOnTouchListener { _, e ->
             if (isBoxLocked) return@setOnTouchListener false
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initX = boxParams.x
-                    initY = boxParams.y
-                    touchX = event.rawX
-                    touchY = event.rawY
-                    true
-                }
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { initX = boxParams.x; initY = boxParams.y; touchX = e.rawX; touchY = e.rawY; true }
                 MotionEvent.ACTION_MOVE -> {
-                    boxParams.x = (initX + (event.rawX - touchX).toInt()).coerceIn(0, screenWidth - 100)
-                    boxParams.y = (initY + (event.rawY - touchY).toInt()).coerceIn(0, screenHeight - 60)
-                    windowManager.updateViewLayout(subtitleBoxView, boxParams)
-                    true
+                    boxParams.x = (initX + (e.rawX - touchX).toInt()).coerceIn(0, screenWidth - 100)
+                    boxParams.y = (initY + (e.rawY - touchY).toInt()).coerceIn(0, screenHeight - 60)
+                    windowManager.updateViewLayout(subtitleBoxView, boxParams); true
                 }
                 else -> false
             }
         }
 
-        var initW = 0
-        var initH = 0
-        resizeHandle.setOnTouchListener { _, event ->
+        var initW = 0; var initH = 0
+        resizeHandle.setOnTouchListener { _, e ->
             if (isBoxLocked) return@setOnTouchListener false
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initW = boxParams.width
-                    initH = boxParams.height
-                    touchX = event.rawX
-                    touchY = event.rawY
-                    true
-                }
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { initW = boxParams.width; initH = boxParams.height; touchX = e.rawX; touchY = e.rawY; true }
                 MotionEvent.ACTION_MOVE -> {
-                    boxParams.width = (initW + (event.rawX - touchX).toInt()).coerceIn(180, screenWidth)
-                    boxParams.height = (initH + (event.rawY - touchY).toInt()).coerceIn(70, screenHeight / 2)
-                    windowManager.updateViewLayout(subtitleBoxView, boxParams)
-                    true
+                    boxParams.width = (initW + (e.rawX - touchX).toInt()).coerceIn(180, screenWidth)
+                    boxParams.height = (initH + (e.rawY - touchY).toInt()).coerceIn(70, screenHeight / 2)
+                    windowManager.updateViewLayout(subtitleBoxView, boxParams); true
                 }
                 else -> false
             }
         }
-
         windowManager.addView(subtitleBoxView, boxParams)
 
-        // ऊपर फ्लोटिंग कंट्रोल बार + Live Ticker
-        val barContainer = LinearLayout(this).apply {
+        barContainerView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
-        controlBarView = LinearLayout(this).apply {
+        val controlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#D9181818"))
@@ -336,133 +280,81 @@ class SubtitleVoiceService : Service() {
             setPadding(18, 8, 18, 8)
         }
 
-        val btnToggleRead = TextView(this).apply {
-            text = "⏸ Pause"
-            setTextColor(Color.parseColor("#00E676"))
-            textSize = 12f
-            setPadding(10, 4, 14, 4)
+        val btnToggle = TextView(this).apply {
+            text = "⏸ Pause"; setTextColor(Color.parseColor("#00E676")); textSize = 12f; setPadding(10, 4, 14, 4)
             setOnClickListener {
                 isReadingActive = !isReadingActive
                 text = if (isReadingActive) "⏸ Pause" else "▶ Read"
-                if (!isReadingActive) {
-                    tts?.stop()
-                    isSpeakingNow = false
-                    updateLiveTicker("⏸ Paused")
-                } else {
-                    lastSpokenText = ""
-                    updateLiveTicker("👀 Scanning...")
-                }
+                if (!isReadingActive) { tts?.stop(); isSpeakingNow = false; updateLiveTicker("⏸ Paused") }
+                else { lastSpokenText = ""; updateLiveTicker("👀 Scanning...") }
             }
         }
 
         val btnLock = TextView(this).apply {
-            text = "🔓 Lock"
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            setPadding(10, 4, 14, 4)
+            text = "🔓 Lock"; setTextColor(Color.WHITE); textSize = 12f; setPadding(10, 4, 14, 4)
             setOnClickListener {
                 isBoxLocked = !isBoxLocked
-                if (isBoxLocked) {
-                    text = "🔒 Locked"
-                    hintText.visibility = View.GONE
-                    resizeHandle.visibility = View.GONE
-                    boxParams.flags = boxParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                } else {
-                    text = "🔓 Lock"
-                    hintText.visibility = View.VISIBLE
-                    resizeHandle.visibility = View.VISIBLE
-                    boxParams.flags = boxParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-                }
+                text = if (isBoxLocked) "🔒 Locked" else "🔓 Lock"
+                hintText.visibility = if (isBoxLocked) View.GONE else View.VISIBLE
+                resizeHandle.visibility = if (isBoxLocked) View.GONE else View.VISIBLE
+                boxParams.flags = if (isBoxLocked) boxParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                else boxParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
                 windowManager.updateViewLayout(subtitleBoxView, boxParams)
             }
         }
 
-        // One-Tap Reset बटन (अगर भारी गेम के कारण कभी वॉइस अटके)
         val btnReset = TextView(this).apply {
-            text = "↻ Reset"
-            setTextColor(Color.parseColor("#FFD54F"))
-            textSize = 12f
-            setPadding(10, 4, 14, 4)
+            text = "↻ Reset"; setTextColor(Color.parseColor("#FFD54F")); textSize = 12f; setPadding(10, 4, 14, 4)
             setOnClickListener {
-                lastSpokenText = ""
-                pendingCandidateText = ""
-                handleScreenResize()
-                initTtsEngine()
-                updateLiveTicker("↻ Engine Reset Done")
+                lastSpokenText = ""; pendingCandidateText = ""
+                handleScreenResize(); initTtsEngine(); updateLiveTicker("↻ Reset Done")
             }
         }
 
         val btnClose = TextView(this).apply {
-            text = "✕"
-            setTextColor(Color.parseColor("#FF5252"))
-            textSize = 14f
-            setPadding(10, 4, 8, 4)
+            text = "✕"; setTextColor(Color.parseColor("#FF5252")); textSize = 14f; setPadding(10, 4, 8, 4)
             setOnClickListener { stopSelf() }
         }
 
-        controlBarView?.addView(btnToggleRead)
-        controlBarView?.addView(btnLock)
-        controlBarView?.addView(btnReset)
-        controlBarView?.addView(btnClose)
+        controlBar.addView(btnToggle); controlBar.addView(btnLock); controlBar.addView(btnReset); controlBar.addView(btnClose)
 
         liveTickerView = TextView(this).apply {
-            text = "👀 Subtitles का इंतज़ार..."
-            textSize = 11f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            maxWidth = 650
+            text = "👀 Subtitles का इंतज़ार..."; textSize = 11f; maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END; maxWidth = 650
             setTextColor(Color.parseColor("#E0F2F1"))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#B3000000"))
-                cornerRadius = 16f
-            }
+            background = GradientDrawable().apply { setColor(Color.parseColor("#B3000000")); cornerRadius = 16f }
             setPadding(16, 4, 16, 4)
         }
 
-        barContainer.addView(controlBarView)
-        barContainer.addView(liveTickerView)
+        barContainerView?.addView(controlBar)
+        barContainerView?.addView(liveTickerView)
 
         barParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            -2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = 24
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = 24
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-
-        windowManager.addView(barContainer, barParams)
+        windowManager.addView(barContainerView, barParams)
     }
 
     private fun startScreenCapture(resultCode: Int, data: Intent) {
         updateScreenMetrics()
-        val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        mediaProjection = projectionManager.getMediaProjection(resultCode, data)
-
+        val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        mediaProjection = pm.getMediaProjection(resultCode, data)
         mediaProjection?.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                stopSelf()
-            }
+            override fun onStop() { stopSelf() }
         }, mainHandler)
 
         imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 3)
         virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "SubCaptureDisplayV2",
-            screenWidth,
-            screenHeight,
-            screenDensity,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface,
-            null,
-            captureHandler
+            "SubCaptureV2", screenWidth, screenHeight, screenDensity,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, imageReader?.surface, null, captureHandler
         )
-
         startAutoScanLoop()
     }
 
@@ -471,26 +363,19 @@ class SubtitleVoiceService : Service() {
         scanJob = serviceScope.launch {
             while (isActive) {
                 try {
-                    // TTS Watchdog: अगर वॉइस 6.5 सेकंड से ज़्यादा अटक जाए तो ऑटो-रीस्टार्ट करें
                     if (isSpeakingNow && (System.currentTimeMillis() - lastSpeechStartMs > 6500L)) {
-                        withContext(Dispatchers.Main) {
-                            initTtsEngine()
-                            updateLiveTicker("⚡ TTS Auto-Recovered")
-                        }
+                        withContext(Dispatchers.Main) { initTtsEngine(); updateLiveTicker("⚡ TTS Auto-Recovered") }
                     }
-
                     if (isReadingActive && isTtsReady && !isReconfiguring) {
                         val cropped = captureSubtitleBoxBitmap()
                         if (cropped != null) {
                             val processed = if (highContrastMode) enhanceBitmapForOcr(cropped) else cropped
-                            // 1.2 सेकंड का टाइमआउट ताकि भारी गेम पर कभी न अटके
                             val rawText = withTimeoutOrNull(1200L) { runOcr(processed) } ?: ""
                             if (processed !== cropped) processed.recycle()
                             cropped.recycle()
 
                             val cleanText = cleanSubtitleText(rawText)
                             if (isValidSubtitle(cleanText) && isNewDialogue(cleanText, lastSpokenText)) {
-                                // 1-फ्रेम स्टेबिलिटी चेक ताकि आधे-अधूरे एनिमेटेड अक्षर न बोले जाएँ
                                 if (cleanText == pendingCandidateText || cleanText.length > 18) {
                                     lastSpokenText = cleanText
                                     pendingCandidateText = ""
@@ -502,13 +387,120 @@ class SubtitleVoiceService : Service() {
                             }
                         }
                     }
-                } catch (_: Exception) {
-                    // किसी भी एक फ्रेम की त्रुटि से लूप को रुकने न दें
-                }
+                } catch (_: Exception) {}
                 delay(350L)
             }
         }
     }
 
     private fun captureSubtitleBoxBitmap(): Bitmap? {
-        if (isReconfiguri
+        if (isReconfiguring) return null
+        val box = subtitleBoxView ?: return null
+        val image = try { imageReader?.acquireLatestImage() } catch (_: Exception) { null } ?: return null
+
+        return try {
+            val plane = image.planes[0]
+            val totalW = screenWidth + (plane.rowStride - plane.pixelStride * screenWidth) / plane.pixelStride
+            val fullBmp = Bitmap.createBitmap(totalW, screenHeight, Bitmap.Config.ARGB_8888)
+            fullBmp.copyPixelsFromBuffer(plane.buffer)
+
+            val loc = IntArray(2)
+            box.getLocationOnScreen(loc)
+            val x = loc[0].coerceIn(0, (fullBmp.width - 20).coerceAtLeast(0))
+            val y = loc[1].coerceIn(0, (fullBmp.height - 20).coerceAtLeast(0))
+            val w = box.width.coerceAtMost(fullBmp.width - x)
+            val h = box.height.coerceAtMost(fullBmp.height - y)
+
+            if (w <= 20 || h <= 20) { fullBmp.recycle(); null }
+            else { Bitmap.createBitmap(fullBmp, x, y, w, h).also { fullBmp.recycle() } }
+        } catch (_: Exception) { null } finally { image.close() }
+    }
+
+    private fun enhanceBitmapForOcr(src: Bitmap): Bitmap {
+        val scale = if (src.height < 140) 1.5f else 1.0f
+        val out = Bitmap.createBitmap((src.width * scale).toInt(), (src.height * scale).toInt(), Bitmap.Config.ARGB_8888)
+        val c = 1.45f; val t = (-0.5f * c + 0.5f) * 255f
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
+                c, 0f, 0f, 0f, t, 0f, c, 0f, 0f, t, 0f, 0f, c, 0f, t, 0f, 0f, 0f, 1f, 0f
+            )))
+        }
+        Canvas(out).drawBitmap(src, null, Rect(0, 0, out.width, out.height), paint)
+        return out
+    }
+
+    private suspend fun runOcr(bmp: Bitmap): String = suspendCancellableCoroutine { cont ->
+        recognizer.process(InputImage.fromBitmap(bmp, 0))
+            .addOnSuccessListener { if (cont.isActive) cont.resume(it.text) }
+            .addOnFailureListener { if (cont.isActive) cont.resume("") }
+    }
+
+    private fun cleanSubtitleText(raw: String): String = raw.replace("\n", " ")
+        .replace(Regex("\\[.*?\\]|\\(.*?\\)"), "")
+        .replace(Regex("[|_~`^*<>]+"), " ")
+        .replace(Regex("\\s+"), " ").trim()
+
+    private fun isValidSubtitle(text: String): Boolean {
+        if (text.length < 3) return false
+        val letters = text.count { it.isLetter() }
+        return letters >= 2 && (letters.toFloat() / text.length) >= 0.45f
+    }
+
+    private fun isNewDialogue(curr: String, prev: String): Boolean {
+        if (prev.isEmpty()) return true
+        val a = curr.lowercase().trim(); val b = prev.lowercase().trim()
+        if (a == b) return false
+        val wa = a.split(" ").filter { it.isNotBlank() }.toSet()
+        val wb = b.split(" ").filter { it.isNotBlank() }.toSet()
+        if (wa.isEmpty()) return false
+        return wa.intersect(wb).size.toFloat() / maxOf(wa.size, wb.size) < 0.65f
+    }
+
+    private fun speakOut(text: String) {
+        val engine = tts ?: return
+        if (langCode == "AUTO") {
+            engine.language = if (text.any { it in '\u0900'..'\u097F' }) Locale("hi", "IN") else Locale.US
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
+            audioManager.requestAudioFocus(req)
+        }
+        lastSpeechStartMs = System.currentTimeMillis()
+        isSpeakingNow = true
+        if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sub_${System.currentTimeMillis()}") == TextToSpeech.ERROR) {
+            mainHandler.post { initTtsEngine() }
+        }
+    }
+
+    private fun updateLiveTicker(msg: String) {
+        mainHandler.post { liveTickerView?.text = msg }
+    }
+
+    private fun buildNotification(): Notification {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "GameSub Voice v2", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID)
+        else @Suppress("DEPRECATION") Notification.Builder(this)
+        return b.setContentTitle("GameSub Voice v2 चल रहा है")
+            .setContentText("गेम और PC पोर्ट सबटाइटल्स लाइव पढ़े जा रहे हैं")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
+    }
+
+    override fun onDestroy() {
+        scanJob?.cancel(); serviceScope.cancel()
+        try { tts?.stop(); tts?.shutdown() } catch (_: Exception) {}
+        if (::recognizer.isInitialized) recognizer.close()
+        virtualDisplay?.release(); imageReader?.close(); mediaProjection?.stop()
+        captureThread?.quitSafely()
+        subtitleBoxView?.let { windowManager.removeView(it) }
+        barContainerView?.let { windowManager.removeView(it) }
+        super.onDestroy()
+    }
+}
+// === END OF FILE ===
