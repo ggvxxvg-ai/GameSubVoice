@@ -21,8 +21,10 @@ import androidx.core.content.ContextCompat
 class MainActivity : AppCompatActivity() {
 
     private var selectedLang = "AUTO"
-    private var speechRate = 1.25f
+    private var speechRate = 1.20f
     private var highContrastMode = true
+    private var expressiveActing = true
+    private var speakSpeakerName = true
 
     private val screenCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -35,9 +37,11 @@ class MainActivity : AppCompatActivity() {
                 putExtra(SubtitleVoiceService.EXTRA_LANG, selectedLang)
                 putExtra(SubtitleVoiceService.EXTRA_SPEED, speechRate)
                 putExtra(SubtitleVoiceService.EXTRA_CONTRAST, highContrastMode)
+                putExtra(SubtitleVoiceService.EXTRA_ACTING, expressiveActing)
+                putExtra(SubtitleVoiceService.EXTRA_SPEAK_NAME, speakSpeakerName)
             }
             ContextCompat.startForegroundService(this, serviceIntent)
-            Toast.makeText(this, "रोबोट तैयार है! अब अपना गेम खोलें।", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Dialogue Actor तैयार है! अब अपना गेम खोलें।", Toast.LENGTH_LONG).show()
             moveTaskToBack(true)
         } else {
             Toast.makeText(this, "स्क्रीन कैप्चर की अनुमति आवश्यक है", Toast.LENGTH_SHORT).show()
@@ -55,26 +59,29 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#121212"))
+        }
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#121212"))
-            setPadding(48, 56, 48, 48)
+            setPadding(48, 48, 48, 48)
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
         val title = TextView(this).apply {
-            text = "GameSub Voice v3.2"
+            text = "GameSub Voice v4.0"
             textSize = 22f
             setTextColor(Color.parseColor("#00E676"))
-            setPadding(0, 0, 0, 12)
+            setPadding(0, 0, 0, 8)
         }
 
         val desc = TextView(this).apply {
-            text = "Android गेम्स, PC पोर्ट्स और मूवीज़ के सबटाइटल्स के लिए लाइव वॉइस रीडर"
-            textSize = 14f
+            text = "Expressive Character Dialogue Acting & Live Subtitle Reader"
+            textSize = 13f
             setTextColor(Color.parseColor("#BBBBBB"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 32)
+            setPadding(0, 0, 0, 28)
         }
 
         val langLabel = TextView(this).apply {
@@ -85,7 +92,7 @@ class MainActivity : AppCompatActivity() {
 
         val radioGroup = RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL
-            setPadding(0, 12, 0, 24)
+            setPadding(0, 8, 0, 20)
         }
 
         val rbAuto = RadioButton(this).apply {
@@ -118,16 +125,32 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val contrastCheck = CheckBox(this).apply {
-            text = "PC Port Boost (रंगीन व हल्के सबटाइटल साफ़ करें)"
+        val actingCheck = CheckBox(this).apply {
+            text = "🎭 Expressive Acting (हर किरदार की अलग आवाज़ + इमोशन)"
+            setTextColor(Color.parseColor("#80CBC4"))
+            isChecked = true
+            setPadding(0, 6, 0, 10)
+            setOnCheckedChangeListener { _, isChecked -> expressiveActing = isChecked }
+        }
+
+        val nameCheck = CheckBox(this).apply {
+            text = "🗣️ नाम बोलकर पॉज़ लें (जैसे: 'Carl ... [pause] Let's go!')"
             setTextColor(Color.parseColor("#E0E0E0"))
             isChecked = true
-            setPadding(0, 8, 0, 28)
+            setPadding(0, 6, 0, 10)
+            setOnCheckedChangeListener { _, isChecked -> speakSpeakerName = isChecked }
+        }
+
+        val contrastCheck = CheckBox(this).apply {
+            text = "✨ PC Port Boost (रंगीन व हल्के सबटाइटल साफ़ करें)"
+            setTextColor(Color.parseColor("#E0E0E0"))
+            isChecked = true
+            setPadding(0, 6, 0, 24)
             setOnCheckedChangeListener { _, isChecked -> highContrastMode = isChecked }
         }
 
         val speedText = TextView(this).apply {
-            text = "वॉइस स्पीड: 1.25x"
+            text = "वॉइस स्पीड: 1.2x"
             setTextColor(Color.WHITE)
             textSize = 15f
         }
@@ -135,7 +158,7 @@ class MainActivity : AppCompatActivity() {
         val speedSeekBar = SeekBar(this).apply {
             max = 12
             progress = 4
-            setPadding(0, 14, 0, 36)
+            setPadding(0, 12, 0, 32)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     speechRate = 0.8f + (progress * 0.1f)
@@ -147,11 +170,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         val btnStart = Button(this).apply {
-            text = "▶ Start Game Voice Reader"
+            text = "▶ Start Dialogue Reader"
             setBackgroundColor(Color.parseColor("#00C853"))
             setTextColor(Color.BLACK)
             textSize = 16f
-            setPadding(36, 24, 36, 24)
+            setPadding(36, 22, 36, 22)
             setOnClickListener { checkOverlayAndStart() }
         }
 
@@ -160,7 +183,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#D50000"))
             setTextColor(Color.WHITE)
             textSize = 14f
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = 20 }
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = 18 }
             setOnClickListener {
                 stopService(Intent(this@MainActivity, SubtitleVoiceService::class.java))
                 Toast.makeText(this@MainActivity, "सर्विस बंद कर दी गई", Toast.LENGTH_SHORT).show()
@@ -171,13 +194,16 @@ class MainActivity : AppCompatActivity() {
         root.addView(desc)
         root.addView(langLabel)
         root.addView(radioGroup)
+        root.addView(actingCheck)
+        root.addView(nameCheck)
         root.addView(contrastCheck)
         root.addView(speedText)
         root.addView(speedSeekBar)
         root.addView(btnStart)
         root.addView(btnStop)
 
-        setContentView(root)
+        scroll.addView(root)
+        setContentView(scroll)
     }
 
     private fun checkOverlayAndStart() {
