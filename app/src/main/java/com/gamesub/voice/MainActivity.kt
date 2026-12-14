@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -36,7 +37,7 @@ class MainActivity : AppCompatActivity() {
                 putExtra(SubtitleVoiceService.EXTRA_CONTRAST, highContrastMode)
             }
             ContextCompat.startForegroundService(this, serviceIntent)
-            Toast.makeText(this, "रोबोट तैयार है! अब अपना गेम या PC पोर्ट खोलें।", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "रोबोट तैयार है! अब अपना गेम खोलें।", Toast.LENGTH_LONG).show()
             moveTaskToBack(true)
         } else {
             Toast.makeText(this, "स्क्रीन कैप्चर की अनुमति आवश्यक है", Toast.LENGTH_SHORT).show()
@@ -62,14 +63,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "GameSub Voice v2.0"
+            text = "GameSub Voice v3.2"
             textSize = 22f
             setTextColor(Color.parseColor("#00E676"))
             setPadding(0, 0, 0, 12)
         }
 
         val desc = TextView(this).apply {
-            text = "Android गेम्स, Android PC पोर्ट्स और मूवीज़ के सबटाइटल्स के लिए ऑप्टिमाइज़्ड वॉइस रीडर"
+            text = "Android गेम्स, PC पोर्ट्स और मूवीज़ के सबटाइटल्स के लिए लाइव वॉइस रीडर"
             textSize = 14f
             setTextColor(Color.parseColor("#BBBBBB"))
             gravity = Gravity.CENTER
@@ -95,7 +96,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val rbEnglish = RadioButton(this).apply {
-            text = "Only English (तेज़ PC गेम्स के लिए)"
+            text = "Only English (GTA / PC गेम्स के लिए)"
             setTextColor(Color.WHITE)
             id = 2
         }
@@ -118,13 +119,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         val contrastCheck = CheckBox(this).apply {
-            text = "PC Port Boost (बिना काली पट्टी वाले सबटाइटल साफ़ करें)"
+            text = "PC Port Boost (रंगीन व हल्के सबटाइटल साफ़ करें)"
             setTextColor(Color.parseColor("#E0E0E0"))
             isChecked = true
             setPadding(0, 8, 0, 28)
-            setOnCheckedChangeListener { _, isChecked ->
-                highContrastMode = isChecked
-            }
+            setOnCheckedChangeListener { _, isChecked -> highContrastMode = isChecked }
         }
 
         val speedText = TextView(this).apply {
@@ -161,11 +160,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#D50000"))
             setTextColor(Color.WHITE)
             textSize = 14f
-            val params = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 20 }
-            layoutParams = params
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = 20 }
             setOnClickListener {
                 stopService(Intent(this@MainActivity, SubtitleVoiceService::class.java))
                 Toast.makeText(this@MainActivity, "सर्विस बंद कर दी गई", Toast.LENGTH_SHORT).show()
@@ -188,15 +183,17 @@ class MainActivity : AppCompatActivity() {
     private fun checkOverlayAndStart() {
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, "पहले Display Over Other Apps की अनुमति दें", Toast.LENGTH_LONG).show()
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            startActivity(intent)
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
 
-        val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        screenCaptureLauncher.launch(projectionManager.createScreenCaptureIntent())
+        val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            pm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        } else {
+            pm.createScreenCaptureIntent()
+        }
+        screenCaptureLauncher.launch(captureIntent)
     }
 }
+// === END OF FILE ===
