@@ -38,12 +38,35 @@ class SubtitleVoiceService : Service() {
         const val ACTION_START = "ACTION_START"
         const val EXTRA_RESULT_CODE = "EXTRA_RESULT_CODE"
         const val EXTRA_RESULT_DATA = "EXTRA_RESULT_DATA"
-        private const val CHANNEL_ID = "game_sub_voice_v44"
-        private const val NOTIFICATION_ID = 744
+        const val EXTRA_LANG = "EXTRA_LANG"
+        const val EXTRA_SPEED = "EXTRA_SPEED"
+        const val EXTRA_CONTRAST = "EXTRA_CONTRAST"
+        const val EXTRA_ACTING = "EXTRA_ACTING"
+        const val EXTRA_CINEMA_MODE = "EXTRA_CINEMA_MODE"
+        private const val CHANNEL_ID = "game_sub_voice_v60"
+        private const val NOTIFICATION_ID = 760
+
+        // Google Speech Services के ज्ञात Female Voice कोड्स और नाम पहचानना
+        fun isFemaleVoiceName(voiceName: String): Boolean {
+            val n = voiceName.lowercase()
+            val femaleCodes = listOf(
+                "female", "woman", "girl", "sfg", "tpf", "iob", "iog", "ene", "enc",
+                "hia", "hie", "gba", "gbc", "au-x-afa", "au-x-afc", "f00", "f01", "f02"
+            )
+            return femaleCodes.any { n.contains(it) }
+        }
     }
 
-    private data class DialogueLine(val speaker: String, val line: String)
-    private data class VoiceCast(val pitch: Float, val rateFactor: Float)
+    private enum class Gender { MALE, FEMALE }
+
+    private data class DialogueTurn(
+        val speaker: String,
+        val line: String,
+        val gender: Gender,
+        val isWhisper: Boolean = false
+    )
+
+    private data class VoiceProfile(val voiceIndex: Int, val pitch: Float, val rateFactor: Float)
 
     private lateinit var windowManager: WindowManager
     private lateinit var displayManager: DisplayManager
@@ -63,8 +86,6 @@ class SubtitleVoiceService : Service() {
 
     private var subtitleBoxView: FrameLayout? = null
     private var barContainerView: LinearLayout? = null
-    private var controlBarLayout: LinearLayout? = null
-    private var btnToggleView: TextView? = null
     private var liveTickerView: TextView? = null
     private lateinit var boxParams: WindowManager.LayoutParams
     private lateinit var barParams: WindowManager.LayoutParams
@@ -85,7 +106,6 @@ class SubtitleVoiceService : Service() {
     @Volatile private var diagSimilarityPct = 0
 
     private var isBoxLocked = false
-    private var isBarCollapsed = false
     private var lastSpokenText = ""
     private var pendingCandidateText = ""
     private var emptyScanCount = 0
@@ -96,32 +116,42 @@ class SubtitleVoiceService : Service() {
     private var langCode = "AUTO"
     private var baseSpeechRate = 1.20f
     private var highContrastMode = true
-    private var expressiveActing = true
-    private var speakSpeakerName = true
+    private var dualGenderMode = true
+    private var cinemaMode = true
 
-    private var startIconText = "▶"
-    private var pauseIconText = "⏸"
-    private var iconColorInt = Color.parseColor("#00E676")
-    private var iconSizeSp = 16f
-    private var barAlpha = 215
+    // चार अलग-अलग ऑफलाइन वॉइस पूल: English/Hindi x Male/Female
+    private val enMaleVoices = mutableListOf<Voice>()
+    private val enFemaleVoices = mutableListOf<Voice>()
+    private val hiMaleVoices = mutableListOf<Voice>()
+    private val hiFemaleVoices = mutableListOf<Voice>()
 
-    private val characterVoices = mutableMapOf<String, VoiceCast>()
-    private val femaleHints = setOf(
+    private val characterProfiles = mutableMapOf<String, VoiceProfile>()
+    private var lastTurnGender = Gender.FEMALE
+    private var lastTurnTimestampMs = 0L
+    private var lastTurnWasQuestion = false
+
+    private val femaleNameHints = setOf(
         "KENDL", "CATALINA", "MARIA", "DENISE", "MILLIE", "BARBARA", "HELGA", "KATIE",
         "MICHELLE", "LISA", "SARAH", "ANNA", "EMMA", "SOPHIA", "MAYA", "PRIYA", "ANJALI",
-        "NEHA", "POOJA", "RANI", "SITA", "RADHA", "WOMAN", "GIRL", "LADY", "MOM", "MOTHER", "SISTER"
+        "NEHA", "POOJA", "RANI", "SITA", "RADHA", "KAVITA", "SUNITA", "RIYA", "SHREYA",
+        "DIVYA", "NISHA", "AARTI", "MEERA", "GEETA", "REKHA", "SWATI", "KOMAL", "SNEHA",
+        "WOMAN", "GIRL", "LADY", "MOM", "MOTHER", "SISTER", "QUEEN", "PRINCESS", "ACTRESS",
+        "FEMALE", "SHE", "MA'AM", "MADAM", "AUNT", "DIDI", "BEHEN", "MAA", "MUMMY", "BHABHI"
     )
-    private val maleCastPresets = listOf(
-        VoiceCast(0.86f, 0.96f),
-        VoiceCast(0.94f, 1.00f),
-        VoiceCast(1.03f, 1.05f),
-        VoiceCast(0.82f, 0.93f),
-        VoiceCast(0.98f, 1.02f)
+
+    private val maleNameHints = setOf(
+        "CARL", "CJ", "SWEET", "RYDER", "SMOKE", "CESAR", "WOOZIE", "TENPENNY", "PULASKI",
+        "TRUTH", "ZERO", "TORENO", "TOMMY", "LANCE", "SONNY", "MICHAEL", "FRANKLIN", "TREVOR",
+        "ARTHUR", "JOHN", "DUTCH", "RAHUL", "AMIT", "RAJ", "VIJAY", "ARJUN", "VIKRAM",
+        "ROHIT", "SUMIT", "ANKIT", "DEEPAK", "SURESH", "RAMESH", "RAJESH", "MANISH", "AJAY",
+        "SANJAY", "ARUN", "VARUN", "KARAN", "NIKHIL", "ABHISHEK", "MAN", "BOY", "GUY",
+        "DAD", "FATHER", "BROTHER", "KING", "PRINCE", "MALE", "HE", "SIR", "BOSS", "BHAI", "PAPA"
     )
 
     private lateinit var recognizer: TextRecognizer
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var scanJob: Job? = null
+
     private val debouncedResizeRunnable = Runnable { performSafeLandscapeResize() }
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -153,7 +183,6 @@ class SubtitleVoiceService : Service() {
         }
 
         if (intent?.action == ACTION_START) {
-            loadCustomSettings()
             val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
             val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
@@ -161,35 +190,20 @@ class SubtitleVoiceService : Service() {
                 @Suppress("DEPRECATION")
                 intent.getParcelableExtra(EXTRA_RESULT_DATA)
             }
+            langCode = intent.getStringExtra(EXTRA_LANG) ?: "AUTO"
+            baseSpeechRate = intent.getFloatExtra(EXTRA_SPEED, 1.20f)
+            highContrastMode = intent.getBooleanExtra(EXTRA_CONTRAST, true)
+            dualGenderMode = intent.getBooleanExtra(EXTRA_ACTING, true)
+            cinemaMode = intent.getBooleanExtra(EXTRA_CINEMA_MODE, true)
 
             setupRecognizer()
             initTtsEngine()
-            if (subtitleBoxView == null) {
-                setupOverlays()
-            } else {
-                applyControlBarStyle()
-            }
+            setupOverlays()
             if (resultData != null && mediaProjection == null) {
                 startScreenCapture(resultCode, resultData)
             }
         }
         return START_NOT_STICKY
-    }
-
-    private fun loadCustomSettings() {
-        val prefs = getSharedPreferences("GameSubPrefs", Context.MODE_PRIVATE)
-        langCode = prefs.getString("lang_code", "AUTO") ?: "AUTO"
-        baseSpeechRate = prefs.getFloat("speech_rate", 1.20f)
-        highContrastMode = prefs.getBoolean("high_contrast", true)
-        expressiveActing = prefs.getBoolean("expressive_acting", true)
-        speakSpeakerName = prefs.getBoolean("speak_name", true)
-        startIconText = prefs.getString("start_icon", "▶") ?: "▶"
-        pauseIconText = prefs.getString("pause_icon", "⏸") ?: "⏸"
-        val hex = prefs.getString("icon_color", "#00E676") ?: "#00E676"
-        iconColorInt = try { Color.parseColor(hex) } catch (_: Exception) { Color.parseColor("#00E676") }
-        iconSizeSp = prefs.getFloat("icon_size", 16f)
-        barAlpha = prefs.getInt("bar_alpha", 215)
-        isBarCollapsed = prefs.getBoolean("compact_mode", false)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -217,15 +231,8 @@ class SubtitleVoiceService : Service() {
             boxParams.y = (screenHeight * 0.76).toInt()
             try { windowManager.updateViewLayout(box, boxParams) } catch (_: Exception) {}
         }
-
-        barContainerView?.let { bar ->
-            barParams.x = barParams.x.coerceIn(0, (screenWidth - 140).coerceAtLeast(0))
-            barParams.y = barParams.y.coerceIn(0, (screenHeight - 80).coerceAtLeast(0))
-            try { windowManager.updateViewLayout(bar, barParams) } catch (_: Exception) {}
-        }
-
         lastSpokenText = ""
-        updateLiveTicker("🔄 Screen (${screenWidth}x${screenHeight})")
+        updateLiveTicker("🔄 Landscape/Screen (${screenWidth}x${screenHeight})")
     }
 
     private fun swapImageReaderSurface() {
@@ -235,11 +242,16 @@ class SubtitleVoiceService : Service() {
             clearCachedFrame()
             val newReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2)
             attachImageListener(newReader)
+
             vd.resize(screenWidth, screenHeight, screenDensity)
             vd.setSurface(newReader.surface)
+
             val oldReader = imageReader
             imageReader = newReader
-            try { oldReader?.setOnImageAvailableListener(null, null); oldReader?.close() } catch (_: Exception) {}
+            try {
+                oldReader?.setOnImageAvailableListener(null, null)
+                oldReader?.close()
+            } catch (_: Exception) {}
         } catch (e: Exception) {
             diagReason = "Resize Surface Error: ${e.message}"
         } finally {
@@ -248,7 +260,10 @@ class SubtitleVoiceService : Service() {
     }
 
     private fun clearCachedFrame() {
-        synchronized(frameLock) { cachedFullBitmap?.recycle(); cachedFullBitmap = null }
+        synchronized(frameLock) {
+            cachedFullBitmap?.recycle()
+            cachedFullBitmap = null
+        }
     }
 
     private fun updateScreenMetrics() {
@@ -283,7 +298,7 @@ class SubtitleVoiceService : Service() {
             if (status == TextToSpeech.SUCCESS) {
                 val targetLocale = if (langCode == "HI") Locale("hi", "IN") else Locale.US
                 tts?.language = targetLocale
-                selectBestNaturalVoice(targetLocale)
+                categorizeOfflineVoices()
                 tts?.setSpeechRate(baseSpeechRate)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(id: String?) { isSpeakingNow = true; lastSpeechStartMs = System.currentTimeMillis() }
@@ -298,33 +313,39 @@ class SubtitleVoiceService : Service() {
         }
     }
 
-    private fun selectBestNaturalVoice(locale: Locale) {
+    // फ़ोन की सभी ऑफलाइन आवाज़ों को Male और Female पूल में अलग-अलग बाँटना
+    private fun categorizeOfflineVoices() {
         try {
             val engine = tts ?: return
-            val bestVoice = engine.voices
-                ?.filter { it.locale.language == locale.language && !it.isNetworkConnectionRequired }
-                ?.maxByOrNull { it.quality }
-            if (bestVoice != null && bestVoice.quality >= Voice.QUALITY_NORMAL) engine.voice = bestVoice
+            val allOffline = engine.voices
+                ?.filter { !it.isNetworkConnectionRequired }
+                ?.sortedByDescending { it.quality }
+                .orEmpty()
+
+            enMaleVoices.clear(); enFemaleVoices.clear()
+            hiMaleVoices.clear(); hiFemaleVoices.clear()
+
+            for (v in allOffline) {
+                val lang = v.locale.language
+                val isFem = isFemaleVoiceName(v.name)
+                if (lang == "en") {
+                    if (isFem) enFemaleVoices.add(v) else enMaleVoices.add(v)
+                } else if (lang == "hi") {
+                    if (isFem) hiFemaleVoices.add(v) else hiMaleVoices.add(v)
+                }
+            }
         } catch (_: Exception) {}
     }
 
     private fun applyBoxBorderStyle(locked: Boolean) {
         subtitleBoxView?.background = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
-            setStroke(if (locked) 2 else 3, Color.parseColor(if (locked) "#4400E676" else "#AA00E676"))
+            setStroke(
+                if (locked) 2 else 3,
+                Color.parseColor(if (locked) "#4400E676" else "#AA00E676")
+            )
             cornerRadius = 10f
         }
-    }
-
-    private fun applyControlBarStyle() {
-        controlBarLayout?.background = GradientDrawable().apply {
-            setColor(Color.argb(barAlpha, 22, 22, 22))
-            cornerRadius = 40f
-            setStroke(2, iconColorInt)
-        }
-        btnToggleView?.text = if (isReadingActive) pauseIconText else startIconText
-        btnToggleView?.textSize = iconSizeSp
-        btnToggleView?.setTextColor(iconColorInt)
     }
 
     private fun setupOverlays() {
@@ -334,7 +355,10 @@ class SubtitleVoiceService : Service() {
         applyBoxBorderStyle(false)
 
         val resizeHandle = View(this).apply {
-            background = GradientDrawable().apply { setColor(Color.parseColor("#CC00E676")); cornerRadius = 6f }
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#CC00E676"))
+                cornerRadius = 6f
+            }
         }
         subtitleBoxView?.addView(resizeHandle, FrameLayout.LayoutParams(26, 26, Gravity.BOTTOM or Gravity.END))
 
@@ -384,74 +408,27 @@ class SubtitleVoiceService : Service() {
         }
         windowManager.addView(subtitleBoxView, boxParams)
 
-        // --- पूरी स्क्रीन पर मूवेबल कस्टम Start/Pause कंट्रोल बार ---
         barContainerView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
         }
 
         val controlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(16, 8, 16, 8)
-        }
-        controlBarLayout = controlBar
-
-        // पूरी स्क्रीन पर खींचने के लिए Unified Drag-or-Click Listener
-        var barStartX = 0; var barStartY = 0; var rawDownX = 0f; var rawDownY = 0f; var wasDragged = false
-        val fullScreenDragListener = View.OnTouchListener { v, e ->
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    barStartX = barParams.x; barStartY = barParams.y
-                    rawDownX = e.rawX; rawDownY = e.rawY
-                    wasDragged = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (e.rawX - rawDownX).toInt()
-                    val dy = (e.rawY - rawDownY).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) wasDragged = true
-                    if (wasDragged) {
-                        val maxX = (screenWidth - (barContainerView?.width ?: 110)).coerceAtLeast(0)
-                        val maxY = (screenHeight - (barContainerView?.height ?: 60)).coerceAtLeast(0)
-                        barParams.x = (barStartX + dx).coerceIn(0, maxX)
-                        barParams.y = (barStartY + dy).coerceIn(0, maxY)
-                        try { windowManager.updateViewLayout(barContainerView, barParams) } catch (_: Exception) {}
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (!wasDragged) v.performClick()
-                    true
-                }
-                else -> false
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#D9181818")); cornerRadius = 32f; setStroke(2, Color.parseColor("#66FFFFFF"))
             }
-        }
-
-        val dragGrip = TextView(this).apply {
-            text = "⠿"
-            setTextColor(Color.parseColor("#99FFFFFF"))
-            textSize = 14f
-            setPadding(4, 4, 10, 4)
-            setOnTouchListener(fullScreenDragListener)
+            setPadding(16, 8, 16, 8)
         }
 
         val btnToggle = TextView(this).apply {
-            setPadding(12, 4, 14, 4)
+            text = "⏸"; setTextColor(Color.parseColor("#00E676")); textSize = 13f; setPadding(10, 4, 12, 4)
             setOnClickListener {
                 isReadingActive = !isReadingActive
-                text = if (isReadingActive) pauseIconText else startIconText
-                if (!isReadingActive) {
-                    tts?.stop(); isSpeakingNow = false
-                    updateLiveTicker("⏸ Paused")
-                } else {
-                    lastSpokenText = ""
-                    updateLiveTicker("👀 Scanning...")
-                }
+                text = if (isReadingActive) "⏸" else "▶"
+                if (!isReadingActive) { tts?.stop(); isSpeakingNow = false; updateLiveTicker("⏸ Paused") }
+                else { lastSpokenText = ""; updateLiveTicker("👀 Scanning...") }
             }
-            setOnTouchListener(fullScreenDragListener)
         }
-        btnToggleView = btnToggle
 
         val btnLock = TextView(this).apply {
             text = "🔓 Lock"; setTextColor(Color.WHITE); textSize = 12f; setPadding(10, 4, 12, 4)
@@ -467,16 +444,16 @@ class SubtitleVoiceService : Service() {
         }
 
         val btnReset = TextView(this).apply {
-            text = "↻"; setTextColor(Color.parseColor("#FFD54F")); textSize = 14f; setPadding(10, 4, 12, 4)
+            text = "↻ Reset"; setTextColor(Color.parseColor("#FFD54F")); textSize = 12f; setPadding(10, 4, 12, 4)
             setOnClickListener {
                 lastSpokenText = ""; pendingCandidateText = ""; diagNullFrames = 0
                 updateScreenMetrics(); swapImageReaderSurface()
-                initTtsEngine(); updateLiveTicker("↻ Reset Done")
+                initTtsEngine(); updateLiveTicker("↻ Capture & Voice Reset")
             }
         }
 
         val btnDiag = TextView(this).apply {
-            text = "🩺"; setTextColor(Color.parseColor("#40C4FF")); textSize = 13f; setPadding(10, 4, 12, 4)
+            text = "🩺 Info"; setTextColor(Color.parseColor("#40C4FF")); textSize = 12f; setPadding(10, 4, 12, 4)
             setOnClickListener { generateAndCopyDiagnosticReport() }
         }
 
@@ -485,50 +462,25 @@ class SubtitleVoiceService : Service() {
             setOnClickListener { stopSelf() }
         }
 
+        controlBar.addView(btnToggle); controlBar.addView(btnLock); controlBar.addView(btnReset)
+        controlBar.addView(btnDiag); controlBar.addView(btnClose)
+
         liveTickerView = TextView(this).apply {
-            text = "🎭 तैयार है (आइकॉन को कहीं भी खींचें)"; textSize = 11f; maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END; maxWidth = 620
+            text = "👨👩 Male & Female Dubber तैयार है..."; textSize = 11f; maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END; maxWidth = 720
             setTextColor(Color.parseColor("#E0F2F1"))
             background = GradientDrawable().apply { setColor(Color.parseColor("#B3000000")); cornerRadius = 16f }
-            setPadding(14, 3, 14, 3)
+            setPadding(16, 4, 16, 4)
         }
 
-        // Compact / Full टॉगल बटन (⋮)
-        val btnExpand = TextView(this).apply {
-            text = if (isBarCollapsed) "⋮" else "◀"
-            setTextColor(Color.parseColor("#CCCCCC")); textSize = 14f; setPadding(10, 4, 6, 4)
-            setOnClickListener {
-                isBarCollapsed = !isBarCollapsed
-                text = if (isBarCollapsed) "⋮" else "◀"
-                val vis = if (isBarCollapsed) View.GONE else View.VISIBLE
-                btnLock.visibility = vis; btnReset.visibility = vis; btnDiag.visibility = vis; btnClose.visibility = vis
-                liveTickerView?.visibility = vis
-            }
-        }
-
-        val initialVis = if (isBarCollapsed) View.GONE else View.VISIBLE
-        btnLock.visibility = initialVis; btnReset.visibility = initialVis
-        btnDiag.visibility = initialVis; btnClose.visibility = initialVis
-        liveTickerView?.visibility = initialVis
-
-        controlBar.setOnTouchListener(fullScreenDragListener)
-        controlBar.addView(dragGrip); controlBar.addView(btnToggle); controlBar.addView(btnLock)
-        controlBar.addView(btnReset); controlBar.addView(btnDiag); controlBar.addView(btnClose); controlBar.addView(btnExpand)
-
-        applyControlBarStyle()
-        barContainerView?.addView(controlBar)
-        barContainerView?.addView(liveTickerView)
+        barContainerView?.addView(controlBar); barContainerView?.addView(liveTickerView)
 
         barParams = WindowManager.LayoutParams(
             -2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (screenWidth * 0.25).toInt()
-            y = 32
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = 24
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
@@ -543,17 +495,17 @@ class SubtitleVoiceService : Service() {
             vol == 0 -> "फ़ोन का Media Volume 0 (Mute) है"
             !isCaptureVisible -> "Android ने Capture पॉज़ किया — Start दबाकर 'Entire Screen' चुनें"
             totalFramesReceived == 0L -> "स्क्रीन से 0 फ्रेम मिले — Start दबाकर 'Entire Screen' चुनें"
-            !hasCache -> "फ्रेम रीसेट हो रहा है — ↻ दबाएँ"
+            !hasCache -> "फ्रेम रीसेट हो रहा है — ↻ Reset दबाएँ"
             !isTtsReady -> "TTS वॉइस इंजन तैयार नहीं है"
             else -> diagReason
         }
 
         val report = """
-            [GameSubVoice v4.4 Diagnostic]
+            [GameSubVoice v6.0 Diagnostic]
             Reason: $finalReason
-            Frames: $totalFramesReceived | CaptureVisible: $isCaptureVisible | HasCache: $hasCache
-            Screen: ${screenWidth}x${screenHeight} | Lang: $langCode | Acting: $expressiveActing
-            BoxPos: (${boxParams.x},${boxParams.y}) | IconPos: (${barParams.x},${barParams.y})
+            Frames: $totalFramesReceived | EN(M:${enMaleVoices.size},F:${enFemaleVoices.size}) HI(M:${hiMaleVoices.size},F:${hiFemaleVoices.size})
+            Screen: ${screenWidth}x${screenHeight} | Lang: $langCode | DualGender: $dualGenderMode
+            BoxPos: (${boxParams.x},${boxParams.y}) Size: ${boxParams.width}x${boxParams.height}
             Stats: Bright=$diagBrightness/255, Contrast=$diagContrast, NullTicks=$diagNullFrames
             LastRawOCR: "${diagRawOcr.take(60)}" | LastSpoken: "${lastSpokenText.take(60)}"
         """.trimIndent()
@@ -570,11 +522,15 @@ class SubtitleVoiceService : Service() {
         val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         mediaProjection = pm.getMediaProjection(resultCode, data)
         mediaProjection?.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { diagReason = "OS ने Screen Capture बंद कर दिया"; stopSelf() }
+            override fun onStop() {
+                diagReason = "OS ने Screen Capture बंद कर दिया"
+                stopSelf()
+            }
             override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
                 isCaptureVisible = isVisible
                 if (!isVisible) {
-                    clearCachedFrame(); lastSpokenText = ""
+                    clearCachedFrame()
+                    lastSpokenText = ""
                     diagReason = "Android ने Capture पॉज़ किया — Start दबाकर 'Entire Screen' चुनें"
                     updateLiveTicker("⚠️ Entire Screen चुनें!")
                 } else {
@@ -588,7 +544,7 @@ class SubtitleVoiceService : Service() {
         imageReader = reader
 
         virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "SubCaptureV44", screenWidth, screenHeight, screenDensity,
+            "SubCaptureV60", screenWidth, screenHeight, screenDensity,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, captureHandler
         )
         startAutoScanLoop()
@@ -600,11 +556,13 @@ class SubtitleVoiceService : Service() {
                 try { r.acquireLatestImage()?.close() } catch (_: Exception) {}
                 return@setOnImageAvailableListener
             }
+
             val now = SystemClock.elapsedRealtime()
             if (now - lastFrameCopyMs < 260L) {
                 try { r.acquireLatestImage()?.close() } catch (_: Exception) {}
                 return@setOnImageAvailableListener
             }
+
             val image = try { r.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
             try {
                 val plane = image.planes[0]
@@ -647,39 +605,52 @@ class SubtitleVoiceService : Service() {
                             if (processed !== cropped) processed.recycle()
                             cropped.recycle()
 
-                            val cleanText = cleanSubtitleText(rawText)
-                            diagRawOcr = cleanText
+                            val hasIgnoredLine = rawText.lines().any { it.isNotBlank() && isIgnoredLine(it) }
+                            val turns = parseConversationTurns(rawText)
+                            val combinedClean = turns.joinToString(" ") { it.line }.trim()
+                            diagRawOcr = combinedClean
 
-                            if (cleanText.isEmpty() || isOwnOverlayText(cleanText)) {
+                            if (combinedClean.isEmpty()) {
                                 emptyScanCount++
                                 if (emptyScanCount >= 4) lastSpokenText = ""
                                 diagReason = when {
+                                    hasIgnoredLine -> "कॉपीराइट / वॉटरमार्क टेक्स्ट फ़िल्टर किया गया"
                                     diagBrightness < 6 && diagContrast < 5 -> "काली स्क्रीन या सबटाइटल नहीं दिख रहे"
                                     diagBrightness > 195 -> "बैकग्राउंड बहुत सफ़ेद/चमकदार है"
                                     diagContrast < 25 -> "बॉक्स के अंदर कोई साफ़ सबटाइटल नहीं दिख रहा"
                                     else -> "इमेज दिख रही है पर OCR अक्षर नहीं पढ़ पाया"
                                 }
-                            } else if (!isValidSubtitle(cleanText)) {
-                                diagReason = "अस्पष्ट अक्षर या HUD सिंबल मिले: \"$cleanText\""
-                            } else if (!isNewDialogue(cleanText, lastSpokenText)) {
+                            } else if (!isValidSubtitle(combinedClean)) {
+                                diagReason = "अस्पष्ट अक्षर या HUD सिंबल मिले: \"$combinedClean\""
+                            } else if (!isNewDialogue(combinedClean, lastSpokenText)) {
                                 emptyScanCount = 0
                                 diagReason = "स्क्रीन पर वही सबटाइटल अभी भी चालू है ($diagSimilarityPct% मैच)"
                             } else {
                                 emptyScanCount = 0
-                                if (cleanText == pendingCandidateText || cleanText.length > 16) {
-                                    lastSpokenText = cleanText
+                                if (combinedClean == pendingCandidateText || combinedClean.length > 15) {
+                                    lastSpokenText = combinedClean
                                     pendingCandidateText = ""
                                     diagReason = "सफलतापूर्वक पढ़ा और बोला गया"
-                                    val parsed = parseSpeakerAndDialogue(cleanText)
-                                    speakExpressiveDialogue(parsed)
-                                    val tag = if (parsed.speaker.isNotEmpty()) "[🎭 ${parsed.speaker}] " else "🔊 "
-                                    updateLiveTicker("$tag${parsed.line}")
+                                    speakDialogueTurns(turns)
+
+                                    val tickerText = if (turns.size > 1) {
+                                        turns.joinToString(" | ") { t ->
+                                            val icon = if (t.gender == Gender.FEMALE) "👩" else "👨"
+                                            "$icon ${t.line}"
+                                        }
+                                    } else {
+                                        val t = turns.first()
+                                        val icon = if (t.gender == Gender.FEMALE) "👩" else "👨"
+                                        val nameTag = if (t.speaker.isNotEmpty() && !t.speaker.startsWith("TURN_")) "${t.speaker}: " else ""
+                                        "$icon $nameTag${t.line}"
+                                    }
+                                    updateLiveTicker(tickerText)
                                 } else {
-                                    pendingCandidateText = cleanText
+                                    pendingCandidateText = combinedClean
                                 }
                             }
                         } else {
-                            diagReason = "गेम से फ्रेम प्रतीक्षित (Frames=$totalFramesReceived, Ticks=$diagNullFrames)"
+                            diagReason = "गेम/मूवी से फ्रेम प्रतीक्षित (Frames=$totalFramesReceived, Ticks=$diagNullFrames)"
                         }
                     }
                 } catch (e: Exception) {
@@ -690,55 +661,184 @@ class SubtitleVoiceService : Service() {
         }
     }
 
-    private fun isOwnOverlayText(text: String): Boolean {
-        val low = text.lowercase()
-        return low == startIconText.lowercase() ||
-                low == pauseIconText.lowercase() ||
-                low.contains("तैयार है") ||
-                low.contains("locked") ||
-                low.contains("scanning")
+    // एक ही स्क्रीन पर आ रही बातचीत को अलग-अलग किरदार (Male / Female) के हिस्सों में बाँटना
+    private fun parseConversationTurns(raw: String): List<DialogueTurn> {
+        val validLines = raw.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !isIgnoredLine(it) }
+
+        if (validLines.isEmpty()) return emptyList()
+
+        // 1. डैश (-) वाले संवाद को अलग-अलग किरदार में बाँटना (जैसे "- Hello - Hi")
+        val segments = mutableListOf<String>()
+        val hasDash = validLines.any { it.startsWith("-") || it.startsWith("—") || it.startsWith("–") }
+        if (hasDash) {
+            for (l in validLines) {
+                val parts = l.split(Regex("\\s+[-—–]\\s+"))
+                for (p in parts) {
+                    val cleanPart = p.removePrefix("-").removePrefix("—").removePrefix("–").trim()
+                    if (cleanPart.isNotEmpty()) segments.add(cleanPart)
+                }
+            }
+        } else if (validLines.size >= 2) {
+            // 2. यदि दो अलग लाइनों में अलग-अलग स्पीकर या सवाल-जवाब है तो उन्हें अलग किरदार मानें
+            val line0HasColon = validLines[0].contains(":")
+            val line1HasColon = validLines[1].contains(":")
+            val line0IsQuestionOrEnd = validLines[0].endsWith("?") || validLines[0].endsWith("!")
+            if ((line0HasColon && line1HasColon) || line0IsQuestionOrEnd) {
+                segments.addAll(validLines)
+            } else {
+                segments.add(validLines.joinToString(" "))
+            }
+        } else {
+            segments.add(validLines.joinToString(" "))
+        }
+
+        val now = System.currentTimeMillis()
+        val resultTurns = mutableListOf<DialogueTurn>()
+
+        segments.forEachIndexed { idx, seg ->
+            val turn = analyzeSingleTurn(seg, turnIndex = idx, totalInBox = segments.size, nowMs = now)
+            if (turn.line.isNotEmpty()) {
+                resultTurns.add(turn)
+                lastTurnGender = turn.gender
+                lastTurnTimestampMs = now
+                lastTurnWasQuestion = turn.line.endsWith("?")
+            }
+        }
+        return resultTurns
     }
 
-    private fun parseSpeakerAndDialogue(text: String): DialogueLine {
-        val bracketMatch = Regex("^\\[([A-Za-z0-9 .'-]{2,22})\\]\\s*[:\\-]?\\s*(.{3,})$").find(text)
-        if (bracketMatch != null) return DialogueLine(bracketMatch.groupValues[1].trim(), bracketMatch.groupValues[2].trim())
+    private fun analyzeSingleTurn(rawSeg: String, turnIndex: Int, totalInBox: Int, nowMs: Long): DialogueTurn {
+        var text = rawSeg
+        var speaker = ""
+        var isWhisper = false
+        var explicitGender: Gender? = null
 
-        val colonMatch = Regex("^([A-Za-z][A-Za-z0-9 .'-]{1,20})\\s*[:\\-]\\s+(.{3,})$").find(text)
+        // ब्रैकेट टैग जैसे (Woman), (Man), (Whispering) जाँचें
+        val cueRegex = Regex("\\(([^)]{2,25})\\)|\\[([^\\]]{2,25})\\]")
+        for (match in cueRegex.findAll(text)) {
+            val inner = (match.groupValues[1].ifEmpty { match.groupValues[2] }).trim()
+            val up = inner.uppercase()
+            if (up.contains("WHISPER") || up.contains("SOFT")) isWhisper = true
+            val g = detectGenderFromName(inner)
+            if (g != null) {
+                explicitGender = g
+                speaker = inner
+            } else if (speaker.isEmpty() && isLikelySpeakerTag(inner)) {
+                speaker = inner
+            }
+        }
+
+        text = text.replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), " ")
+            .replace(Regex("[|_~`^*<>]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        // "Name: Dialogue" या "Name - Dialogue" चेक करें
+        val colonMatch = Regex("^([A-Za-z\u0900-\u097F][A-Za-z0-9\u0900-\u097F .'-]{1,20})\\s*[:\\-]\\s+(.{2,})$").find(text)
         if (colonMatch != null) {
             val possibleName = colonMatch.groupValues[1].trim()
-            if (possibleName.split(" ").filter { it.isNotBlank() }.size <= 3) {
-                return DialogueLine(possibleName, colonMatch.groupValues[2].trim())
+            if (isLikelySpeakerTag(possibleName)) {
+                speaker = possibleName
+                text = colonMatch.groupValues[2].trim()
+                explicitGender = detectGenderFromName(possibleName) ?: explicitGender
             }
         }
-        return DialogueLine("", text)
+
+        // हिंदी व अंग्रेज़ी वाक्य के व्याकरण से Gender पहचानना
+        val grammarGender = detectGenderFromDialogueGrammar(text)
+
+        val finalGender = when {
+            explicitGender != null -> explicitGender!!
+            grammarGender != null -> grammarGender
+            // यदि एक ही बॉक्स में 2 किरदार बात कर रहे हैं, तो दूसरा किरदार विपरीत लिंग (Male <-> Female) लेगा
+            totalInBox >= 2 && turnIndex > 0 -> {
+                if (lastTurnGender == Gender.MALE) Gender.FEMALE else Gender.MALE
+            }
+            // यदि पिछला डायलॉग 5 सेकंड के भीतर एक सवाल (?) था और अब नया जवाब आया है, तो आवाज़ बदलें
+            (nowMs - lastTurnTimestampMs) < 5500L && lastTurnWasQuestion -> {
+                if (lastTurnGender == Gender.MALE) Gender.FEMALE else Gender.MALE
+            }
+            totalInBox >= 2 && turnIndex == 0 -> Gender.MALE
+            else -> Gender.MALE
+        }
+
+        if (speaker.isEmpty() && totalInBox >= 2) {
+            speaker = "TURN_$turnIndex"
+        }
+
+        return DialogueTurn(speaker = speaker, line = text, gender = finalGender, isWhisper = isWhisper)
     }
 
-    private fun getVoiceForCharacter(speaker: String): VoiceCast {
-        if (speaker.isEmpty()) return VoiceCast(1.0f, 1.0f)
-        val key = speaker.uppercase()
-        return characterVoices.getOrPut(key) {
-            val isFemale = key.split(" ").any { it in femaleHints }
-            if (isFemale) VoiceCast(1.14f, 1.03f)
-            else maleCastPresets[abs(key.hashCode()) % maleCastPresets.size]
+    private fun detectGenderFromName(name: String): Gender? {
+        val tokens = name.uppercase().split(" ", "_", "-", ".")
+        if (tokens.any { it in femaleNameHints }) return Gender.FEMALE
+        if (tokens.any { it in maleNameHints }) return Gender.MALE
+        return null
+    }
+
+    // हिंदी वाक्यों में बोलने वाले के लिंग की पहचान (जैसे 'रही हूँ' = Female, 'रहा हूँ' = Male)
+    private fun detectGenderFromDialogueGrammar(text: String): Gender? {
+        val femaleHindiClues = listOf(
+            "रही हूँ", "रही हूं", "जाऊँगी", "जाउंगी", "करूँगी", "करुंगी", "आऊँगी", "आउंगी",
+            "सकती हूँ", "सकती हूं", "चाहती हूँ", "चाहती हूं", "गई थी", "गयी थी", "अकेली",
+            "मेरी जान", "मैं तुम्हारी", "मैं आपकी"
+        )
+        if (femaleHindiClues.any { text.contains(it) }) return Gender.FEMALE
+
+        val maleHindiClues = listOf(
+            "रहा हूँ", "रहा हूं", "जाऊँगा", "जाउंगा", "करूँगा", "करुंगा", "आऊँगा", "आउंगा",
+            "सकता हूँ", "सकता हूं", "चाहता हूँ", "चाहता हूं", "गया था", "अकेला",
+            "मैं तुम्हारा", "मैं आपका"
+        )
+        if (maleHindiClues.any { text.contains(it) }) return Gender.MALE
+
+        return null
+    }
+
+    private fun isLikelySpeakerTag(tag: String): Boolean {
+        val clean = tag.trim()
+        if (clean.length !in 2..22) return false
+        val words = clean.split(" ").filter { it.isNotBlank() }
+        if (words.size > 3) return false
+        val nonSpeakerWords = setOf("MUSIC", "LAUGHING", "APPLAUSE", "GROANS", "SIGHS", "EXPLOSION", "GUNSHOT")
+        return words.none { it.uppercase() in nonSpeakerWords }
+    }
+
+    private fun getProfileForTurn(turn: DialogueTurn): VoiceProfile {
+        val key = "${turn.gender.name}_${turn.speaker.uppercase()}"
+        return characterProfiles.getOrPut(key) {
+            if (turn.gender == Gender.FEMALE) {
+                val idx = abs(key.hashCode()) % 3
+                when (idx) {
+                    0 -> VoiceProfile(0, 1.15f, 1.02f)
+                    1 -> VoiceProfile(1, 1.21f, 1.04f)
+                    else -> VoiceProfile(0, 1.11f, 0.99f)
+                }
+            } else {
+                val idx = abs(key.hashCode()) % 3
+                when (idx) {
+                    0 -> VoiceProfile(0, 0.85f, 0.97f)
+                    1 -> VoiceProfile(1, 0.92f, 1.00f)
+                    else -> VoiceProfile(0, 0.80f, 0.94f)
+                }
+            }
         }
     }
 
-    private fun expandAbbreviations(s: String): String = s.replace(Regex("\\bMr\\."), "Mister")
-        .replace(Regex("\\bMrs\\."), "Missus").replace(Regex("\\bDr\\."), "Doctor")
-        .replace(Regex("\\bSgt\\."), "Sergeant").replace(Regex("\\bLt\\."), "Lieutenant")
-        .replace(Regex("\\bCapt\\."), "Captain")
+    private fun expandAbbreviations(s: String): String {
+        return s.replace(Regex("\\bMr\\."), "Mister")
+            .replace(Regex("\\bMrs\\."), "Missus")
+            .replace(Regex("\\bDr\\."), "Doctor")
+            .replace(Regex("\\bSgt\\."), "Sergeant")
+            .replace(Regex("\\bLt\\."), "Lieutenant")
+            .replace(Regex("\\bCapt\\."), "Captain")
+    }
 
-    private fun speakExpressiveDialogue(dialogue: DialogueLine) {
+    private fun speakDialogueTurns(turns: List<DialogueTurn>) {
         val engine = tts ?: return
-        val fullLine = expandAbbreviations(dialogue.line)
-
-        if (langCode == "AUTO") {
-            val targetLoc = if (fullLine.any { it in '\u0900'..'\u097F' }) Locale("hi", "IN") else Locale.US
-            if (engine.language?.language != targetLoc.language) {
-                engine.language = targetLoc
-                selectBestNaturalVoice(targetLoc)
-            }
-        }
+        if (turns.isEmpty()) return
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -751,51 +851,120 @@ class SubtitleVoiceService : Service() {
         lastSpeechStartMs = System.currentTimeMillis()
         isSpeakingNow = true
         val uid = System.currentTimeMillis()
+        var isFirstUtterance = true
 
-        if (!expressiveActing) {
-            engine.setPitch(1.0f); engine.setSpeechRate(baseSpeechRate)
-            val fallbackText = if (dialogue.speaker.isNotEmpty()) "${dialogue.speaker}: $fullLine" else fullLine
-            engine.speak(fallbackText, TextToSpeech.QUEUE_FLUSH, null, "sub_$uid")
-            return
-        }
+        turns.forEachIndexed { tIdx, turn ->
+            val fullLine = expandAbbreviations(turn.line)
+            if (fullLine.isEmpty()) return@forEachIndexed
 
-        var hasQueuedFirst = false
-        if (dialogue.speaker.isNotEmpty() && speakSpeakerName) {
-            engine.setPitch(1.0f)
-            engine.setSpeechRate((baseSpeechRate * 0.95f).coerceIn(0.8f, 1.8f))
-            engine.speak(dialogue.speaker, TextToSpeech.QUEUE_FLUSH, null, "spk_$uid")
-            engine.playSilentUtterance(220L, TextToSpeech.QUEUE_ADD, "pause_$uid")
-            hasQueuedFirst = true
-        }
+            val isHindiLine = if (langCode == "AUTO") {
+                fullLine.any { it in '\u0900'..'\u097F' }
+            } else {
+                langCode == "HI"
+            }
+            val targetLocale = if (isHindiLine) Locale("hi", "IN") else Locale.US
+            if (engine.language?.language != targetLocale.language) {
+                engine.language = targetLocale
+            }
 
-        val cast = getVoiceForCharacter(dialogue.speaker)
-        val isExcited = fullLine.contains("!")
-        val isQuestion = fullLine.endsWith("?")
+            // यदि Cinema Mode बंद है और किरदार का असली नाम है, तो पहले नाम बोलें
+            val hasRealName = turn.speaker.isNotEmpty() && !turn.speaker.startsWith("TURN_")
+            if (!cinemaMode && dualGenderMode && hasRealName) {
+                applyGenderVoiceModel(engine, isHindiLine, turn.gender, 0)
+                engine.setPitch(if (turn.gender == Gender.FEMALE) 1.12f else 0.88f)
+                engine.setSpeechRate((baseSpeechRate * 0.95f).coerceIn(0.8f, 1.8f))
+                val mode = if (isFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                engine.speak(turn.speaker, mode, null, "spk_${uid}_$tIdx")
+                engine.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, "spkpause_${uid}_$tIdx")
+                isFirstUtterance = false
+            }
 
-        val finalPitch = (cast.pitch + when {
-            isExcited -> 0.07f; isQuestion -> 0.05f; else -> 0f
-        }).coerceIn(0.75f, 1.30f)
+            if (dualGenderMode) {
+                val profile = getProfileForTurn(turn)
+                applyGenderVoiceModel(engine, isHindiLine, turn.gender, profile.voiceIndex)
 
-        val finalRate = (baseSpeechRate * cast.rateFactor * when {
-            isExcited -> 1.06f; fullLine.contains("...") -> 0.93f; else -> 1.0f
-        }).coerceIn(0.75f, 2.0f)
+                val isExcited = fullLine.contains("!")
+                val isQuestion = fullLine.endsWith("?")
 
-        engine.setPitch(finalPitch)
-        engine.setSpeechRate(finalRate)
+                val finalPitch = (profile.pitch + when {
+                    turn.isWhisper -> -0.04f
+                    isExcited -> 0.05f
+                    isQuestion -> 0.04f
+                    else -> 0f
+                }).coerceIn(0.75f, 1.32f)
 
-        val chunks = fullLine.split(Regex("(?<=[.!?])\\s+|\\.\\.\\.+"))
-            .map { it.trim() }.filter { it.isNotEmpty() }
+                val finalRate = (baseSpeechRate * profile.rateFactor * when {
+                    turn.isWhisper -> 0.88f
+                    isExcited -> 1.05f
+                    fullLine.contains("...") -> 0.93f
+                    else -> 1.0f
+                }).coerceIn(0.75f, 2.0f)
 
-        if (chunks.isEmpty()) {
-            val mode = if (hasQueuedFirst) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-            engine.speak(fullLine, mode, null, "line_$uid")
-        } else {
-            chunks.forEachIndexed { idx, chunk ->
-                val mode = if (!hasQueuedFirst && idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                engine.speak(chunk, mode, null, "chunk_${uid}_$idx")
-                if (idx < chunks.lastIndex) engine.playSilentUtterance(140L, TextToSpeech.QUEUE_ADD, "breath_${uid}_$idx")
+                engine.setPitch(finalPitch)
+                engine.setSpeechRate(finalRate)
+            } else {
+                engine.setPitch(1.0f)
+                engine.setSpeechRate(baseSpeechRate)
+            }
+
+            val chunks = fullLine.split(Regex("(?<=[.!?])\\s+|\\.\\.\\.+"))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+
+            if (chunks.isEmpty()) {
+                val mode = if (isFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                engine.speak(fullLine, mode, null, "line_${uid}_$tIdx")
+                isFirstUtterance = false
+            } else {
+                chunks.forEachIndexed { cIdx, chunk ->
+                    val mode = if (isFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                    engine.speak(chunk, mode, null, "chunk_${uid}_${tIdx}_$cIdx")
+                    isFirstUtterance = false
+                    if (cIdx < chunks.lastIndex) {
+                        engine.playSilentUtterance(120L, TextToSpeech.QUEUE_ADD, "breath_${uid}_${tIdx}_$cIdx")
+                    }
+                }
+            }
+
+            // बातचीत के दो किरदारों के बीच प्राकृतिक विराम
+            if (tIdx < turns.lastIndex) {
+                engine.playSilentUtterance(260L, TextToSpeech.QUEUE_ADD, "turnpause_${uid}_$tIdx")
             }
         }
+    }
+
+    private fun applyGenderVoiceModel(engine: TextToSpeech, isHindi: Boolean, gender: Gender, slot: Int) {
+        try {
+            val pool = when {
+                isHindi && gender == Gender.FEMALE -> hiFemaleVoices
+                isHindi && gender == Gender.MALE -> hiMaleVoices
+                !isHindi && gender == Gender.FEMALE -> enFemaleVoices
+                else -> enMaleVoices
+            }
+            if (pool.isNotEmpty()) {
+                engine.voice = pool[slot % pool.size]
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun isIgnoredLine(line: String): Boolean {
+        if (line.contains('©') || line.contains('®') || line.contains('™')) return true
+        val low = line.lowercase().trim()
+        val blockedPhrases = listOf(
+            "सबटाइटल पर रखें", "कोने से साइज़", "dialogue actor", "movie & game dubber",
+            "male & female dubber", "subtitles का इंतज़ार", "locked", "reset", "copyright",
+            "(c)", "(r)", "(tm)", "all rights reserved", "rights reserved", "trademark",
+            "rockstar games", "rockstar north", "take-two", "take two", "interactive software",
+            "licensed to", "unauthorized", "duplication", "ported by", "port by", "modded by",
+            "mod by", "loading...", "saving...", "do not turn off", "press any key", "press start",
+            "tap to continue"
+        )
+        if (blockedPhrases.any { low.contains(it) }) return true
+
+        val hasYear = Regex("\\b(19|20)\\d{2}\\b").containsMatchIn(low)
+        val hasLegalEntity = listOf("inc", "ltd", "llc", "corp", "studio", "interactive", "rights", "reserved", "ported")
+            .any { low.contains(it) }
+        return hasYear && hasLegalEntity
     }
 
     private fun captureSubtitleBoxBitmap(): Bitmap? {
@@ -804,15 +973,20 @@ class SubtitleVoiceService : Service() {
 
         synchronized(frameLock) {
             val sourceBmp = cachedFullBitmap
-            if (sourceBmp == null || sourceBmp.isRecycled) { diagNullFrames++; return null }
+            if (sourceBmp == null || sourceBmp.isRecycled) {
+                diagNullFrames++
+                return null
+            }
 
             val loc = IntArray(2)
             box.getLocationOnScreen(loc)
             if (loc[0] >= sourceBmp.width - 20 || loc[1] >= sourceBmp.height - 20) {
-                diagReason = "सबटाइटल बॉक्स स्क्रीन की सीमा से बाहर चला गया है"; return null
+                diagReason = "सबटाइटल बॉक्स स्क्रीन की सीमा से बाहर चला गया है"
+                return null
             }
 
-            val x = loc[0].coerceAtLeast(0); val y = loc[1].coerceAtLeast(0)
+            val x = loc[0].coerceAtLeast(0)
+            val y = loc[1].coerceAtLeast(0)
             val w = box.width.coerceAtMost(sourceBmp.width - x)
             val h = box.height.coerceAtMost(sourceBmp.height - y)
 
@@ -823,7 +997,8 @@ class SubtitleVoiceService : Service() {
 
     private fun analyzeFrameHealth(bmp: Bitmap) {
         var sumLuma = 0; var minLuma = 255; var maxLuma = 0; var count = 0
-        val stepX = (bmp.width / 6).coerceAtLeast(1); val stepY = (bmp.height / 4).coerceAtLeast(1)
+        val stepX = (bmp.width / 6).coerceAtLeast(1)
+        val stepY = (bmp.height / 4).coerceAtLeast(1)
         var x = stepX
         while (x < bmp.width) {
             var y = stepY
@@ -837,7 +1012,10 @@ class SubtitleVoiceService : Service() {
             }
             x += stepX
         }
-        if (count > 0) { diagBrightness = sumLuma / count; diagContrast = maxLuma - minLuma }
+        if (count > 0) {
+            diagBrightness = sumLuma / count
+            diagContrast = maxLuma - minLuma
+        }
     }
 
     private fun enhanceBitmapForOcr(src: Bitmap): Bitmap {
@@ -858,11 +1036,6 @@ class SubtitleVoiceService : Service() {
             .addOnSuccessListener { if (cont.isActive) cont.resume(it.text) }
             .addOnFailureListener { diagReason = "MLKit OCR Error: ${it.message}"; if (cont.isActive) cont.resume("") }
     }
-
-    private fun cleanSubtitleText(raw: String): String = raw.replace("\n", " ")
-        .replace(Regex("\\(.*?\\)"), "")
-        .replace(Regex("[|_~`^*<>]+"), " ")
-        .replace(Regex("\\s+"), " ").trim()
 
     private fun isValidSubtitle(text: String): Boolean {
         if (text.length < 3) return false
@@ -889,13 +1062,13 @@ class SubtitleVoiceService : Service() {
     private fun buildNotification(): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "GameSub Voice v4.4", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "GameSub Voice v6.0", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID)
         else @Suppress("DEPRECATION") Notification.Builder(this)
-        return b.setContentTitle("GameSub Voice v4.4")
-            .setContentText("Movable Start/Pause आइकॉन और कैरेक्टर वॉइस सक्रिय")
+        return b.setContentTitle("GameSub Voice v6.0 (Male & Female Dubber)")
+            .setContentText("बातचीत को बाँटकर Male और Female आवाज़ में बोला जा रहा है")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
     }
 
