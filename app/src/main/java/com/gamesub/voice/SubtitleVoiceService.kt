@@ -14,6 +14,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.*
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.text.TextUtils
 import android.util.DisplayMetrics
 import android.view.*
@@ -29,6 +30,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.*
 import java.util.Locale
 import kotlin.coroutines.resume
+import kotlin.math.abs
 
 class SubtitleVoiceService : Service() {
 
@@ -39,9 +41,14 @@ class SubtitleVoiceService : Service() {
         const val EXTRA_LANG = "EXTRA_LANG"
         const val EXTRA_SPEED = "EXTRA_SPEED"
         const val EXTRA_CONTRAST = "EXTRA_CONTRAST"
-        private const val CHANNEL_ID = "game_sub_voice_v32"
-        private const val NOTIFICATION_ID = 712
+        const val EXTRA_ACTING = "EXTRA_ACTING"
+        const val EXTRA_SPEAK_NAME = "EXTRA_SPEAK_NAME"
+        private const val CHANNEL_ID = "game_sub_voice_v40"
+        private const val NOTIFICATION_ID = 740
     }
+
+    private data class DialogueLine(val speaker: String, val line: String)
+    private data class VoiceCast(val pitch: Float, val rateFactor: Float)
 
     private lateinit var windowManager: WindowManager
     private lateinit var audioManager: AudioManager
@@ -84,9 +91,27 @@ class SubtitleVoiceService : Service() {
     private var screenWidth = 1080
     private var screenHeight = 2400
     private var screenDensity = 320
+
     private var langCode = "AUTO"
-    private var speechRate = 1.25f
+    private var baseSpeechRate = 1.20f
     private var highContrastMode = true
+    private var expressiveActing = true
+    private var speakSpeakerName = true
+
+    // प्रत्येक कैरेक्टर की स्थायी आवाज़ (Pitch & Cadence) मैप
+    private val characterVoices = mutableMapOf<String, VoiceCast>()
+    private val femaleHints = setOf(
+        "KENDL", "CATALINA", "MARIA", "DENISE", "MILLIE", "BARBARA", "HELGA", "KATIE",
+        "MICHELLE", "LISA", "SARAH", "ANNA", "EMMA", "SOPHIA", "MAYA", "PRIYA", "ANJALI",
+        "NEHA", "POOJA", "RANI", "SITA", "RADHA", "WOMAN", "GIRL", "LADY", "MOM", "MOTHER", "SISTER"
+    )
+    private val maleCastPresets = listOf(
+        VoiceCast(0.86f, 0.96f), // गहरी भारी आवाज़
+        VoiceCast(0.94f, 1.00f), // सामान्य हीरो आवाज़
+        VoiceCast(1.03f, 1.05f), // तेज़ युवा आवाज़
+        VoiceCast(0.82f, 0.93f), // रौबदार आवाज़
+        VoiceCast(0.98f, 1.02f)  // संतुलित आवाज़
+    )
 
     private lateinit var recognizer: TextRecognizer
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -119,8 +144,10 @@ class SubtitleVoiceService : Service() {
                 intent.getParcelableExtra(EXTRA_RESULT_DATA)
             }
             langCode = intent.getStringExtra(EXTRA_LANG) ?: "AUTO"
-            speechRate = intent.getFloatExtra(EXTRA_SPEED, 1.25f)
+            baseSpeechRate = intent.getFloatExtra(EXTRA_SPEED, 1.20f)
             highContrastMode = intent.getBooleanExtra(EXTRA_CONTRAST, true)
+            expressiveActing = intent.getBooleanExtra(EXTRA_ACTING, true)
+            speakSpeakerName = intent.getBooleanExtra(EXTRA_SPEAK_NAME, true)
 
             setupRecognizer()
             initTtsEngine()
@@ -204,8 +231,10 @@ class SubtitleVoiceService : Service() {
 
         tts = TextToSpeech(applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                tts?.language = if (langCode == "HI") Locale("hi", "IN") else Locale.US
-                tts?.setSpeechRate(speechRate)
+                val targetLocale = if (langCode == "HI") Locale("hi", "IN") else Locale.US
+                tts?.language = targetLocale
+                selectBestNaturalVoice(targetLocale)
+                tts?.setSpeechRate(baseSpeechRate)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(id: String?) { isSpeakingNow = true; lastSpeechStartMs = System.currentTimeMillis() }
                     override fun onDone(id: String?) { isSpeakingNow = false }
@@ -217,6 +246,19 @@ class SubtitleVoiceService : Service() {
                 diagReason = "TTS Engine Init Failed (कोड: $status)"
             }
         }
+    }
+
+    // फ़ोन में उपलब्ध सबसे प्राकृतिक (High Quality Offline) आवाज़ चुनना
+    private fun selectBestNaturalVoice(locale: Locale) {
+        try {
+            val engine = tts ?: return
+            val bestVoice = engine.voices
+                ?.filter { it.locale.language == locale.language && !it.isNetworkConnectionRequired }
+                ?.maxByOrNull { it.quality }
+            if (bestVoice != null && bestVoice.quality >= Voice.QUALITY_NORMAL) {
+                engine.voice = bestVoice
+            }
+        } catch (_: Exception) {}
     }
 
     private fun setupOverlays() {
@@ -345,8 +387,8 @@ class SubtitleVoiceService : Service() {
         controlBar.addView(btnDiag); controlBar.addView(btnClose)
 
         liveTickerView = TextView(this).apply {
-            text = "👀 Subtitles का इंतज़ार..."; textSize = 11f; maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END; maxWidth = 680
+            text = "🎭 Dialogue Actor तैयार है..."; textSize = 11f; maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END; maxWidth = 700
             setTextColor(Color.parseColor("#E0F2F1"))
             background = GradientDrawable().apply { setColor(Color.parseColor("#B3000000")); cornerRadius = 16f }
             setPadding(16, 4, 16, 4)
@@ -379,10 +421,10 @@ class SubtitleVoiceService : Service() {
         }
 
         val report = """
-            [GameSubVoice v3.2 Diagnostic]
+            [GameSubVoice v4.0 Diagnostic]
             Reason: $finalReason
-            CaptureVisible: $isCaptureVisible | HasCache: $hasCache
-            Screen: ${screenWidth}x${screenHeight} | Lang: $langCode | Boost: $highContrastMode
+            CaptureVisible: $isCaptureVisible | HasCache: $hasCache | Acting: $expressiveActing
+            Screen: ${screenWidth}x${screenHeight} | Lang: $langCode | CastCount: ${characterVoices.size}
             BoxPos: (${boxParams.x},${boxParams.y}) Size: ${boxParams.width}x${boxParams.height}
             Stats: Bright=$diagBrightness/255, Contrast=$diagContrast, NullTicks=$diagNullFrames
             LastRawOCR: "${diagRawOcr.take(60)}" | LastSpoken: "${lastSpokenText.take(60)}"
@@ -416,7 +458,7 @@ class SubtitleVoiceService : Service() {
 
         imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 4)
         virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "SubCaptureV32", screenWidth, screenHeight, screenDensity,
+            "SubCaptureV40", screenWidth, screenHeight, screenDensity,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, imageReader?.surface, null, captureHandler
         )
         startAutoScanLoop()
@@ -445,10 +487,7 @@ class SubtitleVoiceService : Service() {
 
                             if (cleanText.isEmpty()) {
                                 emptyScanCount++
-                                // 4 बार (~1.4s) खाली बॉक्स दिखने पर पिछला डायलॉग भूल जाएं ताकि अगला रिपीट डायलॉग बोला जा सके
-                                if (emptyScanCount >= 4) {
-                                    lastSpokenText = ""
-                                }
+                                if (emptyScanCount >= 4) lastSpokenText = ""
                                 diagReason = when {
                                     diagBrightness < 6 && diagContrast < 5 -> "काली स्क्रीन या सबटाइटल नहीं दिख रहे"
                                     diagBrightness > 195 -> "बैकग्राउंड बहुत सफ़ेद/चमकदार है"
@@ -466,8 +505,10 @@ class SubtitleVoiceService : Service() {
                                     lastSpokenText = cleanText
                                     pendingCandidateText = ""
                                     diagReason = "सफलतापूर्वक पढ़ा और बोला गया"
-                                    speakOut(cleanText)
-                                    updateLiveTicker("🔊 $cleanText")
+                                    val parsed = parseSpeakerAndDialogue(cleanText)
+                                    speakExpressiveDialogue(parsed)
+                                    val tag = if (parsed.speaker.isNotEmpty()) "[🎭 ${parsed.speaker}] " else "🔊 "
+                                    updateLiveTicker("$tag${parsed.line}")
                                 } else {
                                     pendingCandidateText = cleanText
                                 }
@@ -483,6 +524,131 @@ class SubtitleVoiceService : Service() {
                     diagReason = "Loop Exception: ${e.javaClass.simpleName}"
                 }
                 delay(350L)
+            }
+        }
+    }
+
+    // कैरेक्टर का नाम और डायलॉग अलग करने वाला पार्सर (जैसे "Carl: Hey!" या "[Sweet] Watch out!")
+    private fun parseSpeakerAndDialogue(text: String): DialogueLine {
+        val bracketMatch = Regex("^\\[([A-Za-z0-9 .'-]{2,22})\\]\\s*[:\\-]?\\s*(.{3,})$").find(text)
+        if (bracketMatch != null) {
+            return DialogueLine(bracketMatch.groupValues[1].trim(), bracketMatch.groupValues[2].trim())
+        }
+
+        val colonMatch = Regex("^([A-Za-z][A-Za-z0-9 .'-]{1,20})\\s*[:\\-]\\s+(.{3,})$").find(text)
+        if (colonMatch != null) {
+            val possibleName = colonMatch.groupValues[1].trim()
+            val wordCount = possibleName.split(" ").filter { it.isNotBlank() }.size
+            if (wordCount <= 3) {
+                return DialogueLine(possibleName, colonMatch.groupValues[2].trim())
+            }
+        }
+        return DialogueLine("", text)
+    }
+
+    private fun getVoiceForCharacter(speaker: String): VoiceCast {
+        if (speaker.isEmpty()) return VoiceCast(1.0f, 1.0f)
+        val key = speaker.uppercase()
+        return characterVoices.getOrPut(key) {
+            val words = key.split(" ")
+            val isFemale = words.any { it in femaleHints }
+            if (isFemale) {
+                VoiceCast(1.14f, 1.03f)
+            } else {
+                val idx = abs(key.hashCode()) % maleCastPresets.size
+                maleCastPresets[idx]
+            }
+        }
+    }
+
+    private fun expandAbbreviations(s: String): String {
+        return s.replace(Regex("\\bMr\\."), "Mister")
+            .replace(Regex("\\bMrs\\."), "Missus")
+            .replace(Regex("\\bDr\\."), "Doctor")
+            .replace(Regex("\\bSgt\\."), "Sergeant")
+            .replace(Regex("\\bLt\\."), "Lieutenant")
+            .replace(Regex("\\bCapt\\."), "Captain")
+    }
+
+    // रोबोटिक आवाज़ के बजाय नैचुरल ठहराव, कैरेक्टर पिच और इमोशन के साथ बोलना
+    private fun speakExpressiveDialogue(dialogue: DialogueLine) {
+        val engine = tts ?: return
+        val fullLine = expandAbbreviations(dialogue.line)
+
+        if (langCode == "AUTO") {
+            val targetLoc = if (fullLine.any { it in '\u0900'..'\u097F' }) Locale("hi", "IN") else Locale.US
+            if (engine.language?.language != targetLoc.language) {
+                engine.language = targetLoc
+                selectBestNaturalVoice(targetLoc)
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
+            audioManager.requestAudioFocus(req)
+        }
+
+        lastSpeechStartMs = System.currentTimeMillis()
+        isSpeakingNow = true
+        val uid = System.currentTimeMillis()
+
+        if (!expressiveActing) {
+            engine.setPitch(1.0f)
+            engine.setSpeechRate(baseSpeechRate)
+            val fallbackText = if (dialogue.speaker.isNotEmpty()) "${dialogue.speaker}: $fullLine" else fullLine
+            engine.speak(fallbackText, TextToSpeech.QUEUE_FLUSH, null, "sub_$uid")
+            return
+        }
+
+        var hasQueuedFirst = false
+
+        // 1. पहले कैरेक्टर का नाम बोलें और एक छोटा नैचुरल पॉज़ दें
+        if (dialogue.speaker.isNotEmpty() && speakSpeakerName) {
+            engine.setPitch(1.0f)
+            engine.setSpeechRate((baseSpeechRate * 0.95f).coerceIn(0.8f, 1.8f))
+            engine.speak(dialogue.speaker, TextToSpeech.QUEUE_FLUSH, null, "spk_$uid")
+            engine.playSilentUtterance(220L, TextToSpeech.QUEUE_ADD, "pause_$uid")
+            hasQueuedFirst = true
+        }
+
+        // 2. कैरेक्टर की आवाज़ और वाक्य के इमोशन (! या ?) के अनुसार पिच व स्पीड सेट करें
+        val cast = getVoiceForCharacter(dialogue.speaker)
+        val isExcited = fullLine.contains("!")
+        val isQuestion = fullLine.endsWith("?")
+
+        val finalPitch = (cast.pitch + when {
+            isExcited -> 0.07f
+            isQuestion -> 0.05f
+            else -> 0f
+        }).coerceIn(0.75f, 1.30f)
+
+        val finalRate = (baseSpeechRate * cast.rateFactor * when {
+            isExcited -> 1.06f
+            fullLine.contains("...") -> 0.93f
+            else -> 1.0f
+        }).coerceIn(0.75f, 2.0f)
+
+        engine.setPitch(finalPitch)
+        engine.setSpeechRate(finalRate)
+
+        // 3. लंबे या '...' वाले डायलॉग को प्राकृतिक साँस (Pause) के साथ टुकड़ों में बोलना
+        val chunks = fullLine.split(Regex("(?<=[.!?])\\s+|\\.\\.\\.+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        if (chunks.isEmpty()) {
+            val mode = if (hasQueuedFirst) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+            engine.speak(fullLine, mode, null, "line_$uid")
+        } else {
+            chunks.forEachIndexed { idx, chunk ->
+                val mode = if (!hasQueuedFirst && idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                engine.speak(chunk, mode, null, "chunk_${uid}_$idx")
+                if (idx < chunks.lastIndex) {
+                    engine.playSilentUtterance(140L, TextToSpeech.QUEUE_ADD, "breath_${uid}_$idx")
+                }
             }
         }
     }
@@ -574,7 +740,7 @@ class SubtitleVoiceService : Service() {
     }
 
     private fun cleanSubtitleText(raw: String): String = raw.replace("\n", " ")
-        .replace(Regex("\\[.*?\\]|\\(.*?\\)"), "")
+        .replace(Regex("\\(.*?\\)"), "")
         .replace(Regex("[|_~`^*<>]+"), " ")
         .replace(Regex("\\s+"), " ").trim()
 
@@ -596,26 +762,6 @@ class SubtitleVoiceService : Service() {
         return sim < 0.65f
     }
 
-    private fun speakOut(text: String) {
-        val engine = tts ?: return
-        if (langCode == "AUTO") {
-            engine.language = if (text.any { it in '\u0900'..'\u097F' }) Locale("hi", "IN") else Locale.US
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
-            audioManager.requestAudioFocus(req)
-        }
-        lastSpeechStartMs = System.currentTimeMillis()
-        isSpeakingNow = true
-        if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sub_${System.currentTimeMillis()}") == TextToSpeech.ERROR) {
-            diagReason = "TTS Speak Command Failed"
-            mainHandler.post { initTtsEngine() }
-        }
-    }
-
     private fun updateLiveTicker(msg: String) {
         mainHandler.post { liveTickerView?.text = msg }
     }
@@ -623,13 +769,13 @@ class SubtitleVoiceService : Service() {
     private fun buildNotification(): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "GameSub Voice v3.2", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "GameSub Voice v4.0", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID)
         else @Suppress("DEPRECATION") Notification.Builder(this)
-        return b.setContentTitle("GameSub Voice v3.2 चल रहा है")
-            .setContentText("गेम और PC पोर्ट सबटाइटल्स लाइव पढ़े जा रहे हैं")
+        return b.setContentTitle("GameSub Voice v4.0 (Dialogue Actor)")
+            .setContentText("कैरेक्टर वॉइस और इमोशन के साथ सबटाइटल्स पढ़े जा रहे हैं")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
     }
 
