@@ -8,6 +8,7 @@
 
     <application
         android:allowBackup="true"
+        android:largeHeap="true"
         android:label="GameSub Voice"
         android:supportsRtl="true"
         android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar">
@@ -26,6 +27,7 @@
             android:name=".SubtitleVoiceService"
             android:enabled="true"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="mediaProjection" />
 
     </application>
