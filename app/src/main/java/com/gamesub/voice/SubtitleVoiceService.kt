@@ -39,8 +39,8 @@ class SubtitleVoiceService : Service() {
         const val EXTRA_LANG = "EXTRA_LANG"
         const val EXTRA_SPEED = "EXTRA_SPEED"
         const val EXTRA_CONTRAST = "EXTRA_CONTRAST"
-        private const val CHANNEL_ID = "game_sub_voice_v31"
-        private const val NOTIFICATION_ID = 710
+        private const val CHANNEL_ID = "game_sub_voice_v32"
+        private const val NOTIFICATION_ID = 712
     }
 
     private lateinit var windowManager: WindowManager
@@ -70,17 +70,17 @@ class SubtitleVoiceService : Service() {
     @Volatile private var lastSpeechStartMs = 0L
     @Volatile private var isSpeakingNow = false
 
-    @Volatile private var diagReason = "अभी तक सब सामान्य है"
+    @Volatile private var diagReason = "सब सामान्य है, सबटाइटल का इंतज़ार"
     @Volatile private var diagRawOcr = ""
     @Volatile private var diagBrightness = 0
     @Volatile private var diagContrast = 0
     @Volatile private var diagNullFrames = 0
     @Volatile private var diagSimilarityPct = 0
-    @Volatile private var diagLastCaptureErr = "None"
 
     private var isBoxLocked = false
     private var lastSpokenText = ""
     private var pendingCandidateText = ""
+    private var emptyScanCount = 0
     private var screenWidth = 1080
     private var screenHeight = 2400
     private var screenDensity = 320
@@ -147,10 +147,7 @@ class SubtitleVoiceService : Service() {
 
         isReconfiguring = true
         try {
-            synchronized(frameLock) {
-                cachedFullBitmap?.recycle()
-                cachedFullBitmap = null
-            }
+            clearCachedFrame()
             refreshImageReaderSurface()
             subtitleBoxView?.let { box ->
                 boxParams.width = (screenWidth * 0.78).toInt()
@@ -159,11 +156,19 @@ class SubtitleVoiceService : Service() {
                 boxParams.y = (screenHeight * 0.76).toInt()
                 windowManager.updateViewLayout(box, boxParams)
             }
+            lastSpokenText = ""
             updateLiveTicker("🔄 Screen resized (${screenWidth}x${screenHeight})")
         } catch (e: Exception) {
             diagReason = "Resize Error: ${e.message}"
         } finally {
             isReconfiguring = false
+        }
+    }
+
+    private fun clearCachedFrame() {
+        synchronized(frameLock) {
+            cachedFullBitmap?.recycle()
+            cachedFullBitmap = null
         }
     }
 
@@ -173,9 +178,7 @@ class SubtitleVoiceService : Service() {
             imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 4)
             virtualDisplay?.resize(screenWidth, screenHeight, screenDensity)
             virtualDisplay?.setSurface(imageReader?.surface)
-        } catch (e: Exception) {
-            diagLastCaptureErr = e.javaClass.simpleName
-        }
+        } catch (_: Exception) {}
     }
 
     private fun updateScreenMetrics() {
@@ -264,6 +267,7 @@ class SubtitleVoiceService : Service() {
                     boxParams.y = (initY + (e.rawY - touchY).toInt()).coerceIn(0, screenHeight - 60)
                     windowManager.updateViewLayout(subtitleBoxView, boxParams); true
                 }
+                MotionEvent.ACTION_UP -> { lastSpokenText = ""; true }
                 else -> false
             }
         }
@@ -278,6 +282,7 @@ class SubtitleVoiceService : Service() {
                     boxParams.height = (initH + (e.rawY - touchY).toInt()).coerceIn(70, screenHeight / 2)
                     windowManager.updateViewLayout(subtitleBoxView, boxParams); true
                 }
+                MotionEvent.ACTION_UP -> { lastSpokenText = ""; true }
                 else -> false
             }
         }
@@ -367,16 +372,16 @@ class SubtitleVoiceService : Service() {
         val hasCache = synchronized(frameLock) { cachedFullBitmap != null }
         val finalReason = when {
             vol == 0 -> "फ़ोन का Media Volume 0 (Mute) है"
-            !isCaptureVisible -> "Android ने Capture पॉज़ किया — Start दबाकर 'Entire Screen (पूरी स्क्रीन)' चुनें"
-            !hasCache -> "एक भी फ्रेम नहीं मिला — Start दबाकर 'Entire Screen' चुनें (या गेम DRM ब्लॉक्ड है)"
+            !isCaptureVisible -> "Android ने Capture पॉज़ किया — Start दबाकर 'Entire Screen' चुनें"
+            !hasCache -> "गेम से नया फ्रेम नहीं मिला — Start दबाकर 'Entire Screen' चुनें"
             !isTtsReady -> "TTS वॉइस इंजन तैयार नहीं है"
             else -> diagReason
         }
 
         val report = """
-            [GameSubVoice v3.1 Diagnostic]
+            [GameSubVoice v3.2 Diagnostic]
             Reason: $finalReason
-            CaptureVisible: $isCaptureVisible | HasFrameCache: $hasCache | Err: $diagLastCaptureErr
+            CaptureVisible: $isCaptureVisible | HasCache: $hasCache
             Screen: ${screenWidth}x${screenHeight} | Lang: $langCode | Boost: $highContrastMode
             BoxPos: (${boxParams.x},${boxParams.y}) Size: ${boxParams.width}x${boxParams.height}
             Stats: Bright=$diagBrightness/255, Contrast=$diagContrast, NullTicks=$diagNullFrames
@@ -399,15 +404,19 @@ class SubtitleVoiceService : Service() {
             override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
                 isCaptureVisible = isVisible
                 if (!isVisible) {
-                    diagReason = "Android ने Capture पॉज़ किया — 'Entire Screen (पूरी स्क्रीन)' चुनें"
+                    clearCachedFrame()
+                    lastSpokenText = ""
+                    diagReason = "Android ने Capture पॉज़ किया — Start दबाकर 'Entire Screen' चुनें"
                     updateLiveTicker("⚠️ Entire Screen चुनें!")
+                } else {
+                    updateLiveTicker("👀 Scanning...")
                 }
             }
         }, mainHandler)
 
         imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 4)
         virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "SubCaptureV31", screenWidth, screenHeight, screenDensity,
+            "SubCaptureV32", screenWidth, screenHeight, screenDensity,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, imageReader?.surface, null, captureHandler
         )
         startAutoScanLoop()
@@ -421,7 +430,7 @@ class SubtitleVoiceService : Service() {
                     if (isSpeakingNow && (System.currentTimeMillis() - lastSpeechStartMs > 6500L)) {
                         withContext(Dispatchers.Main) { initTtsEngine(); updateLiveTicker("⚡ TTS Auto-Recovered") }
                     }
-                    if (isReadingActive && isTtsReady && !isReconfiguring) {
+                    if (isReadingActive && isTtsReady && !isReconfiguring && isCaptureVisible) {
                         val cropped = captureSubtitleBoxBitmap()
                         if (cropped != null) {
                             analyzeFrameHealth(cropped)
@@ -435,18 +444,25 @@ class SubtitleVoiceService : Service() {
                             diagRawOcr = cleanText
 
                             if (cleanText.isEmpty()) {
+                                emptyScanCount++
+                                // 4 बार (~1.4s) खाली बॉक्स दिखने पर पिछला डायलॉग भूल जाएं ताकि अगला रिपीट डायलॉग बोला जा सके
+                                if (emptyScanCount >= 4) {
+                                    lastSpokenText = ""
+                                }
                                 diagReason = when {
-                                    diagBrightness < 6 && diagContrast < 5 -> "काली स्क्रीन / DRM सुरक्षा या सबटाइटल नहीं दिख रहे"
+                                    diagBrightness < 6 && diagContrast < 5 -> "काली स्क्रीन या सबटाइटल नहीं दिख रहे"
                                     diagBrightness > 195 -> "बैकग्राउंड बहुत सफ़ेद/चमकदार है"
                                     diagContrast < 25 -> "बॉक्स के अंदर कोई साफ़ सबटाइटल नहीं दिख रहा"
-                                    else -> "इमेज दिख रही है पर OCR अक्षर नहीं पढ़ पाया (भाषा या बॉक्स स्थान चेक करें)"
+                                    else -> "इमेज दिख रही है पर OCR अक्षर नहीं पढ़ पाया"
                                 }
                             } else if (!isValidSubtitle(cleanText)) {
                                 diagReason = "अस्पष्ट अक्षर या HUD सिंबल मिले: \"$cleanText\""
                             } else if (!isNewDialogue(cleanText, lastSpokenText)) {
-                                diagReason = "पिछले डायलॉग से $diagSimilarityPct% मिलता-जुलता होने से रोका गया"
+                                emptyScanCount = 0
+                                diagReason = "स्क्रीन पर वही सबटाइटल अभी भी चालू है ($diagSimilarityPct% मैच)"
                             } else {
-                                if (cleanText == pendingCandidateText || cleanText.length > 18) {
+                                emptyScanCount = 0
+                                if (cleanText == pendingCandidateText || cleanText.length > 16) {
                                     lastSpokenText = cleanText
                                     pendingCandidateText = ""
                                     diagReason = "सफलतापूर्वक पढ़ा और बोला गया"
@@ -457,14 +473,10 @@ class SubtitleVoiceService : Service() {
                                 }
                             }
                         } else {
-                            if (isCaptureVisible && diagNullFrames == 10) {
+                            if (diagNullFrames == 10) {
                                 mainHandler.post { refreshImageReaderSurface() }
                             }
-                            diagReason = if (!isCaptureVisible) {
-                                "Android ने Capture पॉज़ किया — Start दबाकर 'Entire Screen' चुनें"
-                            } else {
-                                "गेम से फ्रेम प्रतीक्षित (NullTicks=$diagNullFrames, Err=$diagLastCaptureErr)"
-                            }
+                            diagReason = "गेम से फ्रेम प्रतीक्षित (NullTicks=$diagNullFrames)"
                         }
                     }
                 } catch (e: Exception) {
@@ -476,15 +488,10 @@ class SubtitleVoiceService : Service() {
     }
 
     private fun captureSubtitleBoxBitmap(): Bitmap? {
-        if (isReconfiguring) return null
+        if (isReconfiguring || !isCaptureVisible) return null
         val box = subtitleBoxView ?: return null
 
-        val image = try {
-            imageReader?.acquireLatestImage()
-        } catch (e: Exception) {
-            diagLastCaptureErr = e.javaClass.simpleName
-            null
-        }
+        val image = try { imageReader?.acquireLatestImage() } catch (_: Exception) { null }
 
         synchronized(frameLock) {
             if (image != null) {
@@ -496,9 +503,7 @@ class SubtitleVoiceService : Service() {
                     cachedFullBitmap?.recycle()
                     cachedFullBitmap = freshBmp
                     diagNullFrames = 0
-                    diagLastCaptureErr = "None"
-                } catch (e: Exception) {
-                    diagLastCaptureErr = e.javaClass.simpleName
+                } catch (_: Exception) {
                 } finally {
                     image.close()
                 }
@@ -522,11 +527,7 @@ class SubtitleVoiceService : Service() {
             val h = box.height.coerceAtMost(sourceBmp.height - y)
 
             if (w <= 20 || h <= 20) return null
-            return try {
-                Bitmap.createBitmap(sourceBmp, x, y, w, h)
-            } catch (_: Exception) {
-                null
-            }
+            return try { Bitmap.createBitmap(sourceBmp, x, y, w, h) } catch (_: Exception) { null }
         }
     }
 
@@ -556,7 +557,7 @@ class SubtitleVoiceService : Service() {
     private fun enhanceBitmapForOcr(src: Bitmap): Bitmap {
         val scale = if (src.height < 140) 1.5f else 1.0f
         val out = Bitmap.createBitmap((src.width * scale).toInt(), (src.height * scale).toInt(), Bitmap.Config.ARGB_8888)
-        val c = 1.45f; val t = (-0.5f * c + 0.5f) * 255f
+        val c = 1.55f; val t = (-0.5f * c + 0.5f) * 255f
         val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
                 c, 0f, 0f, 0f, t, 0f, c, 0f, 0f, t, 0f, 0f, c, 0f, t, 0f, 0f, 0f, 1f, 0f
@@ -622,13 +623,13 @@ class SubtitleVoiceService : Service() {
     private fun buildNotification(): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "GameSub Voice v3.1", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "GameSub Voice v3.2", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID)
         else @Suppress("DEPRECATION") Notification.Builder(this)
-        return b.setContentTitle("GameSub Voice v3.1 चल रहा है")
-            .setContentText("Frame-Cache और Self-Diagnostic सक्रिय")
+        return b.setContentTitle("GameSub Voice v3.2 चल रहा है")
+            .setContentText("गेम और PC पोर्ट सबटाइटल्स लाइव पढ़े जा रहे हैं")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
     }
 
@@ -636,10 +637,7 @@ class SubtitleVoiceService : Service() {
         scanJob?.cancel(); serviceScope.cancel()
         try { tts?.stop(); tts?.shutdown() } catch (_: Exception) {}
         if (::recognizer.isInitialized) recognizer.close()
-        synchronized(frameLock) {
-            cachedFullBitmap?.recycle()
-            cachedFullBitmap = null
-        }
+        clearCachedFrame()
         virtualDisplay?.release(); imageReader?.close(); mediaProjection?.stop()
         captureThread?.quitSafely()
         subtitleBoxView?.let { windowManager.removeView(it) }
