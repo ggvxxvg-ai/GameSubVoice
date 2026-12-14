@@ -43,15 +43,18 @@ class SubtitleVoiceService : Service() {
         const val EXTRA_CONTRAST = "EXTRA_CONTRAST"
         const val EXTRA_ACTING = "EXTRA_ACTING"
         const val EXTRA_CINEMA_MODE = "EXTRA_CINEMA_MODE"
-        private const val CHANNEL_ID = "game_sub_voice_v60"
-        private const val NOTIFICATION_ID = 760
+        const val EXTRA_UNCENSORED = "EXTRA_UNCENSORED"
+        const val EXTRA_ENGINE_PKG = "EXTRA_ENGINE_PKG"
+        const val EXTRA_MALE_VOICE = "EXTRA_MALE_VOICE"
+        const val EXTRA_FEMALE_VOICE = "EXTRA_FEMALE_VOICE"
+        private const val CHANNEL_ID = "game_sub_voice_v62"
+        private const val NOTIFICATION_ID = 762
 
-        // Google Speech Services के ज्ञात Female Voice कोड्स और नाम पहचानना
         fun isFemaleVoiceName(voiceName: String): Boolean {
             val n = voiceName.lowercase()
             val femaleCodes = listOf(
-                "female", "woman", "girl", "sfg", "tpf", "iob", "iog", "ene", "enc",
-                "hia", "hie", "gba", "gbc", "au-x-afa", "au-x-afc", "f00", "f01", "f02"
+                "female", "woman", "girl", "amy", "priyamvada", "sfg", "tpf", "iob", "iog",
+                "ene", "enc", "hia", "hie", "gba", "gbc", "au-x-afa", "au-x-afc", "f00", "f01", "f02"
             )
             return femaleCodes.any { n.contains(it) }
         }
@@ -114,12 +117,15 @@ class SubtitleVoiceService : Service() {
     private var screenDensity = 320
 
     private var langCode = "AUTO"
-    private var baseSpeechRate = 1.20f
+    private var baseSpeechRate = 1.15f
     private var highContrastMode = true
     private var dualGenderMode = true
     private var cinemaMode = true
+    private var uncensoredActionMode = true
+    private var customEnginePkg = ""
+    private var customMaleVoice = ""
+    private var customFemaleVoice = ""
 
-    // चार अलग-अलग ऑफलाइन वॉइस पूल: English/Hindi x Male/Female
     private val enMaleVoices = mutableListOf<Voice>()
     private val enFemaleVoices = mutableListOf<Voice>()
     private val hiMaleVoices = mutableListOf<Voice>()
@@ -191,10 +197,14 @@ class SubtitleVoiceService : Service() {
                 intent.getParcelableExtra(EXTRA_RESULT_DATA)
             }
             langCode = intent.getStringExtra(EXTRA_LANG) ?: "AUTO"
-            baseSpeechRate = intent.getFloatExtra(EXTRA_SPEED, 1.20f)
+            baseSpeechRate = intent.getFloatExtra(EXTRA_SPEED, 1.15f)
             highContrastMode = intent.getBooleanExtra(EXTRA_CONTRAST, true)
             dualGenderMode = intent.getBooleanExtra(EXTRA_ACTING, true)
             cinemaMode = intent.getBooleanExtra(EXTRA_CINEMA_MODE, true)
+            uncensoredActionMode = intent.getBooleanExtra(EXTRA_UNCENSORED, true)
+            customEnginePkg = intent.getStringExtra(EXTRA_ENGINE_PKG) ?: ""
+            customMaleVoice = intent.getStringExtra(EXTRA_MALE_VOICE) ?: ""
+            customFemaleVoice = intent.getStringExtra(EXTRA_FEMALE_VOICE) ?: ""
 
             setupRecognizer()
             initTtsEngine()
@@ -294,7 +304,7 @@ class SubtitleVoiceService : Service() {
         isTtsReady = false; isSpeakingNow = false
         try { tts?.stop(); tts?.shutdown() } catch (_: Exception) {}
 
-        tts = TextToSpeech(applicationContext) { status ->
+        val listener = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val targetLocale = if (langCode == "HI") Locale("hi", "IN") else Locale.US
                 tts?.language = targetLocale
@@ -311,9 +321,14 @@ class SubtitleVoiceService : Service() {
                 diagReason = "TTS Engine Init Failed (कोड: $status)"
             }
         }
+
+        tts = if (customEnginePkg.isNotEmpty()) {
+            TextToSpeech(applicationContext, listener, customEnginePkg)
+        } else {
+            TextToSpeech(applicationContext, listener)
+        }
     }
 
-    // फ़ोन की सभी ऑफलाइन आवाज़ों को Male और Female पूल में अलग-अलग बाँटना
     private fun categorizeOfflineVoices() {
         try {
             val engine = tts ?: return
@@ -466,7 +481,7 @@ class SubtitleVoiceService : Service() {
         controlBar.addView(btnDiag); controlBar.addView(btnClose)
 
         liveTickerView = TextView(this).apply {
-            text = "👨👩 Male & Female Dubber तैयार है..."; textSize = 11f; maxLines = 1
+            text = "🎙️ Natural Voice Dubber तैयार है..."; textSize = 11f; maxLines = 1
             ellipsize = TextUtils.TruncateAt.END; maxWidth = 720
             setTextColor(Color.parseColor("#E0F2F1"))
             background = GradientDrawable().apply { setColor(Color.parseColor("#B3000000")); cornerRadius = 16f }
@@ -501,12 +516,11 @@ class SubtitleVoiceService : Service() {
         }
 
         val report = """
-            [GameSubVoice v6.0 Diagnostic]
+            [GameSubVoice v6.2 Diagnostic]
             Reason: $finalReason
+            Engine: ${customEnginePkg.ifEmpty { "Default" }} | CustomM: ${customMaleVoice.ifEmpty { "Auto" }} | CustomF: ${customFemaleVoice.ifEmpty { "Auto" }}
             Frames: $totalFramesReceived | EN(M:${enMaleVoices.size},F:${enFemaleVoices.size}) HI(M:${hiMaleVoices.size},F:${hiFemaleVoices.size})
-            Screen: ${screenWidth}x${screenHeight} | Lang: $langCode | DualGender: $dualGenderMode
-            BoxPos: (${boxParams.x},${boxParams.y}) Size: ${boxParams.width}x${boxParams.height}
-            Stats: Bright=$diagBrightness/255, Contrast=$diagContrast, NullTicks=$diagNullFrames
+            Screen: ${screenWidth}x${screenHeight} | Lang: $langCode
             LastRawOCR: "${diagRawOcr.take(60)}" | LastSpoken: "${lastSpokenText.take(60)}"
         """.trimIndent()
 
@@ -544,7 +558,7 @@ class SubtitleVoiceService : Service() {
         imageReader = reader
 
         virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "SubCaptureV60", screenWidth, screenHeight, screenDensity,
+            "SubCaptureV62", screenWidth, screenHeight, screenDensity,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, captureHandler
         )
         startAutoScanLoop()
@@ -627,7 +641,13 @@ class SubtitleVoiceService : Service() {
                                 diagReason = "स्क्रीन पर वही सबटाइटल अभी भी चालू है ($diagSimilarityPct% मैच)"
                             } else {
                                 emptyScanCount = 0
-                                if (combinedClean == pendingCandidateText || combinedClean.length > 15) {
+                                val readyNow = if (uncensoredActionMode) {
+                                    combinedClean == pendingCandidateText || combinedClean.length >= 4
+                                } else {
+                                    combinedClean == pendingCandidateText || combinedClean.length > 15
+                                }
+
+                                if (readyNow) {
                                     lastSpokenText = combinedClean
                                     pendingCandidateText = ""
                                     diagReason = "सफलतापूर्वक पढ़ा और बोला गया"
@@ -661,7 +681,6 @@ class SubtitleVoiceService : Service() {
         }
     }
 
-    // एक ही स्क्रीन पर आ रही बातचीत को अलग-अलग किरदार (Male / Female) के हिस्सों में बाँटना
     private fun parseConversationTurns(raw: String): List<DialogueTurn> {
         val validLines = raw.lines()
             .map { it.trim() }
@@ -669,7 +688,6 @@ class SubtitleVoiceService : Service() {
 
         if (validLines.isEmpty()) return emptyList()
 
-        // 1. डैश (-) वाले संवाद को अलग-अलग किरदार में बाँटना (जैसे "- Hello - Hi")
         val segments = mutableListOf<String>()
         val hasDash = validLines.any { it.startsWith("-") || it.startsWith("—") || it.startsWith("–") }
         if (hasDash) {
@@ -681,7 +699,6 @@ class SubtitleVoiceService : Service() {
                 }
             }
         } else if (validLines.size >= 2) {
-            // 2. यदि दो अलग लाइनों में अलग-अलग स्पीकर या सवाल-जवाब है तो उन्हें अलग किरदार मानें
             val line0HasColon = validLines[0].contains(":")
             val line1HasColon = validLines[1].contains(":")
             val line0IsQuestionOrEnd = validLines[0].endsWith("?") || validLines[0].endsWith("!")
@@ -714,28 +731,40 @@ class SubtitleVoiceService : Service() {
         var speaker = ""
         var isWhisper = false
         var explicitGender: Gender? = null
+        val actionCues = mutableListOf<String>()
 
-        // ब्रैकेट टैग जैसे (Woman), (Man), (Whispering) जाँचें
         val cueRegex = Regex("\\(([^)]{2,25})\\)|\\[([^\\]]{2,25})\\]")
         for (match in cueRegex.findAll(text)) {
             val inner = (match.groupValues[1].ifEmpty { match.groupValues[2] }).trim()
             val up = inner.uppercase()
-            if (up.contains("WHISPER") || up.contains("SOFT")) isWhisper = true
-            val g = detectGenderFromName(inner)
-            if (g != null) {
-                explicitGender = g
-                speaker = inner
-            } else if (speaker.isEmpty() && isLikelySpeakerTag(inner)) {
-                speaker = inner
+            if (up.contains("WHISPER") || up.contains("SOFT")) {
+                isWhisper = true
+            } else if (uncensoredActionMode && isDramaticActionCue(up)) {
+                actionCues.add(inner.lowercase())
+            } else {
+                val g = detectGenderFromName(inner)
+                if (g != null) {
+                    explicitGender = g
+                    speaker = inner
+                } else if (speaker.isEmpty() && isLikelySpeakerTag(inner)) {
+                    speaker = inner
+                }
             }
         }
 
         text = text.replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), " ")
-            .replace(Regex("[|_~`^*<>]+"), " ")
+        if (uncensoredActionMode) {
+            text = expandCensoredSlang(text)
+        }
+
+        text = text.replace(Regex("[|_~`^*<>]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
 
-        // "Name: Dialogue" या "Name - Dialogue" चेक करें
+        if (actionCues.isNotEmpty() && text.isEmpty()) {
+            text = actionCues.joinToString(", ")
+        }
+
         val colonMatch = Regex("^([A-Za-z\u0900-\u097F][A-Za-z0-9\u0900-\u097F .'-]{1,20})\\s*[:\\-]\\s+(.{2,})$").find(text)
         if (colonMatch != null) {
             val possibleName = colonMatch.groupValues[1].trim()
@@ -746,17 +775,14 @@ class SubtitleVoiceService : Service() {
             }
         }
 
-        // हिंदी व अंग्रेज़ी वाक्य के व्याकरण से Gender पहचानना
         val grammarGender = detectGenderFromDialogueGrammar(text)
 
         val finalGender = when {
             explicitGender != null -> explicitGender!!
             grammarGender != null -> grammarGender
-            // यदि एक ही बॉक्स में 2 किरदार बात कर रहे हैं, तो दूसरा किरदार विपरीत लिंग (Male <-> Female) लेगा
             totalInBox >= 2 && turnIndex > 0 -> {
                 if (lastTurnGender == Gender.MALE) Gender.FEMALE else Gender.MALE
             }
-            // यदि पिछला डायलॉग 5 सेकंड के भीतर एक सवाल (?) था और अब नया जवाब आया है, तो आवाज़ बदलें
             (nowMs - lastTurnTimestampMs) < 5500L && lastTurnWasQuestion -> {
                 if (lastTurnGender == Gender.MALE) Gender.FEMALE else Gender.MALE
             }
@@ -771,6 +797,34 @@ class SubtitleVoiceService : Service() {
         return DialogueTurn(speaker = speaker, line = text, gender = finalGender, isWhisper = isWhisper)
     }
 
+    private fun expandCensoredSlang(input: String): String {
+        return input
+            .replace(Regex("\\bm[\\*@#\\$]{3,7}f[\\*@#\\$]{2,6}(er|a)?\\b", RegexOption.IGNORE_CASE), "motherfucker")
+            .replace(Regex("\\bf[\\*@#\\$]{2,4}(ing|in|ed|er|s)?\\b", RegexOption.IGNORE_CASE)) { m ->
+                "fuck" + m.groupValues[1]
+            }
+            .replace(Regex("\\bs[\\*@#\\$]{2,4}(ty|ting|s)?\\b", RegexOption.IGNORE_CASE)) { m ->
+                "shit" + m.groupValues[1]
+            }
+            .replace(Regex("\\bb[\\*@#\\$]{2,5}(es|ing|y)?\\b", RegexOption.IGNORE_CASE)) { m ->
+                "bitch" + m.groupValues[1]
+            }
+            .replace(Regex("\\ba[\\*@#\\$]{2,3}hole(s)?\\b", RegexOption.IGNORE_CASE)) { m ->
+                "asshole" + m.groupValues[1]
+            }
+            .replace(Regex("\\ba[\\*@#\\$]{2}\\b", RegexOption.IGNORE_CASE), "ass")
+            .replace(Regex("\\bd[\\*@#\\$]{2}n\\b", RegexOption.IGNORE_CASE), "damn")
+            .replace(Regex("\\bh[\\*@#\\$]{2}l\\b", RegexOption.IGNORE_CASE), "hell")
+            .replace(Regex("\\bc[\\*@#\\$]{2}p\\b", RegexOption.IGNORE_CASE), "crap")
+            .replace(Regex("\\bn[\\*@#\\$]{3,5}(s|a)?\\b", RegexOption.IGNORE_CASE), "nigga")
+            .replace(Regex("[\\*@#\\$]{3,}"), " damn ")
+    }
+
+    private fun isDramaticActionCue(upperCue: String): Boolean {
+        val cues = listOf("GUNSHOT", "GUNFIRE", "EXPLOSION", "SCREAM", "GROAN", "SIREN", "CRASH", "FIGHT", "PUNCH")
+        return cues.any { upperCue.contains(it) }
+    }
+
     private fun detectGenderFromName(name: String): Gender? {
         val tokens = name.uppercase().split(" ", "_", "-", ".")
         if (tokens.any { it in femaleNameHints }) return Gender.FEMALE
@@ -778,7 +832,6 @@ class SubtitleVoiceService : Service() {
         return null
     }
 
-    // हिंदी वाक्यों में बोलने वाले के लिंग की पहचान (जैसे 'रही हूँ' = Female, 'रहा हूँ' = Male)
     private fun detectGenderFromDialogueGrammar(text: String): Gender? {
         val femaleHindiClues = listOf(
             "रही हूँ", "रही हूं", "जाऊँगी", "जाउंगी", "करूँगी", "करुंगी", "आऊँगी", "आउंगी",
@@ -802,7 +855,7 @@ class SubtitleVoiceService : Service() {
         if (clean.length !in 2..22) return false
         val words = clean.split(" ").filter { it.isNotBlank() }
         if (words.size > 3) return false
-        val nonSpeakerWords = setOf("MUSIC", "LAUGHING", "APPLAUSE", "GROANS", "SIGHS", "EXPLOSION", "GUNSHOT")
+        val nonSpeakerWords = setOf("MUSIC", "LAUGHING", "APPLAUSE", "SIGHS")
         return words.none { it.uppercase() in nonSpeakerWords }
     }
 
@@ -812,16 +865,16 @@ class SubtitleVoiceService : Service() {
             if (turn.gender == Gender.FEMALE) {
                 val idx = abs(key.hashCode()) % 3
                 when (idx) {
-                    0 -> VoiceProfile(0, 1.15f, 1.02f)
-                    1 -> VoiceProfile(1, 1.21f, 1.04f)
-                    else -> VoiceProfile(0, 1.11f, 0.99f)
+                    0 -> VoiceProfile(0, 1.05f, 1.01f)
+                    1 -> VoiceProfile(1, 1.08f, 1.03f)
+                    else -> VoiceProfile(0, 1.03f, 0.99f)
                 }
             } else {
                 val idx = abs(key.hashCode()) % 3
                 when (idx) {
-                    0 -> VoiceProfile(0, 0.85f, 0.97f)
-                    1 -> VoiceProfile(1, 0.92f, 1.00f)
-                    else -> VoiceProfile(0, 0.80f, 0.94f)
+                    0 -> VoiceProfile(0, 0.94f, 0.98f)
+                    1 -> VoiceProfile(1, 0.97f, 1.00f)
+                    else -> VoiceProfile(0, 0.92f, 0.96f)
                 }
             }
         }
@@ -867,15 +920,14 @@ class SubtitleVoiceService : Service() {
                 engine.language = targetLocale
             }
 
-            // यदि Cinema Mode बंद है और किरदार का असली नाम है, तो पहले नाम बोलें
             val hasRealName = turn.speaker.isNotEmpty() && !turn.speaker.startsWith("TURN_")
             if (!cinemaMode && dualGenderMode && hasRealName) {
                 applyGenderVoiceModel(engine, isHindiLine, turn.gender, 0)
-                engine.setPitch(if (turn.gender == Gender.FEMALE) 1.12f else 0.88f)
+                engine.setPitch(if (turn.gender == Gender.FEMALE) 1.04f else 0.95f)
                 engine.setSpeechRate((baseSpeechRate * 0.95f).coerceIn(0.8f, 1.8f))
                 val mode = if (isFirstUtterance) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
                 engine.speak(turn.speaker, mode, null, "spk_${uid}_$tIdx")
-                engine.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, "spkpause_${uid}_$tIdx")
+                engine.playSilentUtterance(170L, TextToSpeech.QUEUE_ADD, "spkpause_${uid}_$tIdx")
                 isFirstUtterance = false
             }
 
@@ -887,16 +939,16 @@ class SubtitleVoiceService : Service() {
                 val isQuestion = fullLine.endsWith("?")
 
                 val finalPitch = (profile.pitch + when {
-                    turn.isWhisper -> -0.04f
-                    isExcited -> 0.05f
-                    isQuestion -> 0.04f
+                    turn.isWhisper -> -0.02f
+                    isExcited -> 0.03f
+                    isQuestion -> 0.02f
                     else -> 0f
-                }).coerceIn(0.75f, 1.32f)
+                }).coerceIn(0.88f, 1.12f)
 
                 val finalRate = (baseSpeechRate * profile.rateFactor * when {
-                    turn.isWhisper -> 0.88f
-                    isExcited -> 1.05f
-                    fullLine.contains("...") -> 0.93f
+                    turn.isWhisper -> 0.90f
+                    isExcited -> 1.04f
+                    fullLine.contains("...") -> 0.94f
                     else -> 1.0f
                 }).coerceIn(0.75f, 2.0f)
 
@@ -907,7 +959,7 @@ class SubtitleVoiceService : Service() {
                 engine.setSpeechRate(baseSpeechRate)
             }
 
-            val chunks = fullLine.split(Regex("(?<=[.!?])\\s+|\\.\\.\\.+"))
+            val chunks = fullLine.split(Regex("(?<=[.!?,;])\\s+|\\.\\.\\.+"))
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
 
@@ -921,20 +973,29 @@ class SubtitleVoiceService : Service() {
                     engine.speak(chunk, mode, null, "chunk_${uid}_${tIdx}_$cIdx")
                     isFirstUtterance = false
                     if (cIdx < chunks.lastIndex) {
-                        engine.playSilentUtterance(120L, TextToSpeech.QUEUE_ADD, "breath_${uid}_${tIdx}_$cIdx")
+                        val pauseMs = if (chunk.endsWith(",") || chunk.endsWith(";")) 85L else 135L
+                        engine.playSilentUtterance(pauseMs, TextToSpeech.QUEUE_ADD, "breath_${uid}_${tIdx}_$cIdx")
                     }
                 }
             }
 
-            // बातचीत के दो किरदारों के बीच प्राकृतिक विराम
             if (tIdx < turns.lastIndex) {
-                engine.playSilentUtterance(260L, TextToSpeech.QUEUE_ADD, "turnpause_${uid}_$tIdx")
+                engine.playSilentUtterance(250L, TextToSpeech.QUEUE_ADD, "turnpause_${uid}_$tIdx")
             }
         }
     }
 
     private fun applyGenderVoiceModel(engine: TextToSpeech, isHindi: Boolean, gender: Gender, slot: Int) {
         try {
+            val preferredName = if (gender == Gender.FEMALE) customFemaleVoice else customMaleVoice
+            if (preferredName.isNotEmpty()) {
+                val exact = engine.voices?.firstOrNull { it.name == preferredName }
+                if (exact != null && (langCode != "AUTO" || exact.locale.language == if (isHindi) "hi" else "en")) {
+                    engine.voice = exact
+                    return
+                }
+            }
+
             val pool = when {
                 isHindi && gender == Gender.FEMALE -> hiFemaleVoices
                 isHindi && gender == Gender.MALE -> hiMaleVoices
@@ -952,12 +1013,12 @@ class SubtitleVoiceService : Service() {
         val low = line.lowercase().trim()
         val blockedPhrases = listOf(
             "सबटाइटल पर रखें", "कोने से साइज़", "dialogue actor", "movie & game dubber",
-            "male & female dubber", "subtitles का इंतज़ार", "locked", "reset", "copyright",
-            "(c)", "(r)", "(tm)", "all rights reserved", "rights reserved", "trademark",
-            "rockstar games", "rockstar north", "take-two", "take two", "interactive software",
-            "licensed to", "unauthorized", "duplication", "ported by", "port by", "modded by",
-            "mod by", "loading...", "saving...", "do not turn off", "press any key", "press start",
-            "tap to continue"
+            "male & female dubber", "natural voice dubber", "subtitles का इंतज़ार", "locked",
+            "reset", "copyright", "(c)", "(r)", "(tm)", "all rights reserved", "rights reserved",
+            "trademark", "rockstar games", "rockstar north", "take-two", "take two",
+            "interactive software", "licensed to", "unauthorized", "duplication", "ported by",
+            "port by", "modded by", "mod by", "loading...", "saving...", "do not turn off",
+            "press any key", "press start", "tap to continue"
         )
         if (blockedPhrases.any { low.contains(it) }) return true
 
@@ -1038,9 +1099,11 @@ class SubtitleVoiceService : Service() {
     }
 
     private fun isValidSubtitle(text: String): Boolean {
-        if (text.length < 3) return false
+        val minLen = if (uncensoredActionMode) 2 else 3
+        val minRatio = if (uncensoredActionMode) 0.30f else 0.45f
+        if (text.length < minLen) return false
         val letters = text.count { it.isLetter() }
-        return letters >= 2 && (letters.toFloat() / text.length) >= 0.45f
+        return letters >= 2 && (letters.toFloat() / text.length) >= minRatio
     }
 
     private fun isNewDialogue(curr: String, prev: String): Boolean {
@@ -1062,13 +1125,13 @@ class SubtitleVoiceService : Service() {
     private fun buildNotification(): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "GameSub Voice v6.0", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "GameSub Voice v6.2", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID)
         else @Suppress("DEPRECATION") Notification.Builder(this)
-        return b.setContentTitle("GameSub Voice v6.0 (Male & Female Dubber)")
-            .setContentText("बातचीत को बाँटकर Male और Female आवाज़ में बोला जा रहा है")
+        return b.setContentTitle("GameSub Voice v6.2 (Voice Studio)")
+            .setContentText("प्राकृतिक मानवीय वॉइस और कस्टम वॉइस इंजन सक्रिय")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
     }
 
