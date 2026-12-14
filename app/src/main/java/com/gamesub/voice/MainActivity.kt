@@ -19,8 +19,9 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
-    private var selectedLang = "EN"
+    private var selectedLang = "AUTO"
     private var speechRate = 1.25f
+    private var highContrastMode = true
 
     private val screenCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -32,9 +33,10 @@ class MainActivity : AppCompatActivity() {
                 putExtra(SubtitleVoiceService.EXTRA_RESULT_DATA, result.data)
                 putExtra(SubtitleVoiceService.EXTRA_LANG, selectedLang)
                 putExtra(SubtitleVoiceService.EXTRA_SPEED, speechRate)
+                putExtra(SubtitleVoiceService.EXTRA_CONTRAST, highContrastMode)
             }
             ContextCompat.startForegroundService(this, serviceIntent)
-            Toast.makeText(this, "Overlay चालू हो गया! अब अपना गेम या मूवी खोलें।", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "रोबोट तैयार है! अब अपना गेम या PC पोर्ट खोलें।", Toast.LENGTH_LONG).show()
             moveTaskToBack(true)
         } else {
             Toast.makeText(this, "स्क्रीन कैप्चर की अनुमति आवश्यक है", Toast.LENGTH_SHORT).show()
@@ -55,57 +57,76 @@ class MainActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#121212"))
-            setPadding(48, 64, 48, 48)
+            setPadding(48, 56, 48, 48)
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
         val title = TextView(this).apply {
-            text = "Game & Movie Subtitle Voice"
+            text = "GameSub Voice v2.0"
             textSize = 22f
-            setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, 16)
+            setTextColor(Color.parseColor("#00E676"))
+            setPadding(0, 0, 0, 12)
         }
 
         val desc = TextView(this).apply {
-            text = "Android गेम्स, PC पोर्ट गेम्स और मूवीज़ के सबटाइटल्स को लाइव पढ़कर आवाज़ में बदलें।"
+            text = "Android गेम्स, Android PC पोर्ट्स और मूवीज़ के सबटाइटल्स के लिए ऑप्टिमाइज़्ड वॉइस रीडर"
             textSize = 14f
             setTextColor(Color.parseColor("#BBBBBB"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 40)
+            setPadding(0, 0, 0, 32)
         }
 
-        // भाषा चुनें (English / Hindi Subtitles)
         val langLabel = TextView(this).apply {
-            text = "सबटाइटल की भाषा चुनें:"
+            text = "सबटाइटल भाषा मोड:"
             setTextColor(Color.WHITE)
             textSize = 15f
         }
 
         val radioGroup = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            setPadding(0, 12, 0, 32)
+            orientation = RadioGroup.VERTICAL
+            setPadding(0, 12, 0, 24)
         }
 
-        val rbEnglish = RadioButton(this).apply {
-            text = "English Subtitles"
+        val rbAuto = RadioButton(this).apply {
+            text = "Auto (English + Hindi दोनों एक साथ)"
             setTextColor(Color.WHITE)
             isChecked = true
             id = 1
         }
 
-        val rbHindi = RadioButton(this).apply {
-            text = "Hindi Subtitles"
+        val rbEnglish = RadioButton(this).apply {
+            text = "Only English (तेज़ PC गेम्स के लिए)"
             setTextColor(Color.WHITE)
             id = 2
         }
 
+        val rbHindi = RadioButton(this).apply {
+            text = "Only Hindi (हिंदी सबटाइटल्स)"
+            setTextColor(Color.WHITE)
+            id = 3
+        }
+
+        radioGroup.addView(rbAuto)
         radioGroup.addView(rbEnglish)
         radioGroup.addView(rbHindi)
         radioGroup.setOnCheckedChangeListener { _, checkedId ->
-            selectedLang = if (checkedId == 2) "HI" else "EN"
+            selectedLang = when (checkedId) {
+                2 -> "EN"
+                3 -> "HI"
+                else -> "AUTO"
+            }
         }
 
-        // वॉइस स्पीड कंट्रोल
+        val contrastCheck = CheckBox(this).apply {
+            text = "PC Port Boost (बिना काली पट्टी वाले सबटाइटल साफ़ करें)"
+            setTextColor(Color.parseColor("#E0E0E0"))
+            isChecked = true
+            setPadding(0, 8, 0, 28)
+            setOnCheckedChangeListener { _, isChecked ->
+                highContrastMode = isChecked
+            }
+        }
+
         val speedText = TextView(this).apply {
             text = "वॉइस स्पीड: 1.25x"
             setTextColor(Color.WHITE)
@@ -113,9 +134,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val speedSeekBar = SeekBar(this).apply {
-            max = 12 // 0.8x to 2.0x
-            progress = 4 // 1.2x
-            setPadding(0, 16, 0, 40)
+            max = 12
+            progress = 4
+            setPadding(0, 14, 0, 36)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     speechRate = 0.8f + (progress * 0.1f)
@@ -127,25 +148,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         val btnStart = Button(this).apply {
-            text = "▶ Start Subtitle Reader"
+            text = "▶ Start Game Voice Reader"
             setBackgroundColor(Color.parseColor("#00C853"))
             setTextColor(Color.BLACK)
             textSize = 16f
-            setPadding(32, 24, 32, 24)
-            setOnClickListener {
-                checkOverlayAndStart()
-            }
+            setPadding(36, 24, 36, 24)
+            setOnClickListener { checkOverlayAndStart() }
         }
 
         val btnStop = Button(this).apply {
             text = "■ Stop Service"
             setBackgroundColor(Color.parseColor("#D50000"))
             setTextColor(Color.WHITE)
-            textSize = 15f
+            textSize = 14f
             val params = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 24 }
+            ).apply { topMargin = 20 }
             layoutParams = params
             setOnClickListener {
                 stopService(Intent(this@MainActivity, SubtitleVoiceService::class.java))
@@ -157,6 +176,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(desc)
         root.addView(langLabel)
         root.addView(radioGroup)
+        root.addView(contrastCheck)
         root.addView(speedText)
         root.addView(speedSeekBar)
         root.addView(btnStart)
