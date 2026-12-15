@@ -10,43 +10,51 @@ object SubtitleDialogueProcessor {
         val speaker: String,
         val line: String,
         val gender: Gender,
-        val isWhisper: Boolean = false
+        val isQuestion: Boolean = false,
+        val isExcited: Boolean = false
     )
 
     private var lastTurnGender = Gender.FEMALE
     private var lastTurnTimestampMs = 0L
     private var lastTurnWasQuestion = false
 
-    private val femaleNameHints = setOf(
+    private val femaleNames = setOf(
         "KENDL", "CATALINA", "MARIA", "DENISE", "MILLIE", "BARBARA", "HELGA", "KATIE",
         "MICHELLE", "LISA", "SARAH", "ANNA", "EMMA", "SOPHIA", "MAYA", "PRIYA", "ANJALI",
         "NEHA", "POOJA", "RANI", "SITA", "RADHA", "WOMAN", "GIRL", "LADY", "MOM", "MOTHER",
         "SISTER", "QUEEN", "PRINCESS", "FEMALE", "SHE", "MA'AM", "MADAM", "DIDI", "MAA"
     )
 
-    private val maleNameHints = setOf(
+    private val maleNames = setOf(
         "CARL", "CJ", "SWEET", "RYDER", "SMOKE", "CESAR", "WOOZIE", "TENPENNY", "PULASKI",
         "TRUTH", "ZERO", "TORENO", "TOMMY", "LANCE", "SONNY", "MICHAEL", "FRANKLIN", "TREVOR",
         "ARTHUR", "JOHN", "DUTCH", "RAHUL", "AMIT", "RAJ", "VIJAY", "ARJUN", "VIKRAM",
         "MAN", "BOY", "GUY", "DAD", "FATHER", "BROTHER", "KING", "MALE", "HE", "SIR", "BOSS", "BHAI"
     )
 
+    // पहले पूरे सबटाइटल बॉक्स की लाइनों को जोड़कर पूरा वाक्य व भाव समझना
     fun parseConversationTurns(raw: String, uncensoredActionMode: Boolean): List<DialogueTurn> {
         val validLines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() && !isIgnoredLine(it) }
         if (validLines.isEmpty()) return emptyList()
 
         val segments = mutableListOf<String>()
-        if (validLines.any { it.startsWith("-") || it.startsWith("—") || it.startsWith("–") }) {
+        val hasDialogueDash = validLines.any { it.startsWith("-") || it.startsWith("—") || it.startsWith("–") }
+
+        if (hasDialogueDash) {
             for (l in validLines) {
                 for (p in l.split(Regex("\\s+[-—–]\\s+"))) {
                     val cp = p.removePrefix("-").removePrefix("—").removePrefix("–").trim()
                     if (cp.isNotEmpty()) segments.add(cp)
                 }
             }
-        } else if (validLines.size >= 2 && ((validLines[0].contains(":") && validLines[1].contains(":")) || validLines[0].endsWith("?") || validLines[0].endsWith("!"))) {
+        } else if (validLines.size >= 2 && validLines[0].contains(":") && validLines[1].contains(":")) {
             segments.addAll(validLines)
         } else {
-            segments.add(validLines.joinToString(" "))
+            // बहु-पंक्ति सबटाइटल को एक पूरे वाक्य में जोड़ें ताकि वाक्य बीच में न टूटे
+            val joined = validLines.joinToString(" ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            segments.add(joined)
         }
 
         val now = System.currentTimeMillis()
@@ -57,7 +65,7 @@ object SubtitleDialogueProcessor {
                 out.add(t)
                 lastTurnGender = t.gender
                 lastTurnTimestampMs = now
-                lastTurnWasQuestion = t.line.endsWith("?")
+                lastTurnWasQuestion = t.isQuestion
             }
         }
         return out
@@ -72,23 +80,17 @@ object SubtitleDialogueProcessor {
     ): DialogueTurn {
         var text = rawSeg
         var speaker = ""
-        var isWhisper = false
         var explicitGender: Gender? = null
 
         val cueRegex = Regex("\\(([^)]{2,25})\\)|\\[([^\\]]{2,25})\\]")
         for (m in cueRegex.findAll(text)) {
             val inner = (m.groupValues[1].ifEmpty { m.groupValues[2] }).trim()
-            val up = inner.uppercase()
-            if (up.contains("WHISPER") || up.contains("SOFT")) {
-                isWhisper = true
-            } else {
-                val g = detectGenderFromName(inner)
-                if (g != null) {
-                    explicitGender = g
-                    speaker = inner
-                } else if (speaker.isEmpty() && isLikelySpeakerTag(inner)) {
-                    speaker = inner
-                }
+            val g = detectGenderFromName(inner)
+            if (g != null) {
+                explicitGender = g
+                speaker = inner
+            } else if (speaker.isEmpty() && isLikelySpeakerTag(inner)) {
+                speaker = inner
             }
         }
 
@@ -103,6 +105,9 @@ object SubtitleDialogueProcessor {
             explicitGender = detectGenderFromName(speaker) ?: explicitGender
         }
 
+        val isQuestion = text.endsWith("?")
+        val isExcited = text.endsWith("!") || text.uppercase() == text && text.length >= 6
+
         val grammarGender = detectGenderFromDialogueGrammar(text)
         val finalGender = when {
             explicitGender != null -> explicitGender!!
@@ -112,7 +117,19 @@ object SubtitleDialogueProcessor {
             else -> Gender.MALE
         }
         if (speaker.isEmpty() && totalInBox >= 2) speaker = "TURN_$turnIndex"
-        return DialogueTurn(speaker, text, finalGender, isWhisper)
+        return DialogueTurn(speaker, text, finalGender, isQuestion, isExcited)
+    }
+
+    // अनुवादित हिंदी वाक्य को बोलचाल की स्वाभाविक हिंदी में सुधारना
+    fun naturalizeHindiDialogue(hindiText: String): String {
+        return hindiText.trim()
+            .replace("क्या ऊपर है", "क्या हाल है")
+            .replace("मैं जा रहा हूँ", "मैं चल रहा हूँ")
+            .replace("मुझे जाने दो", "मुझे जाने दे")
+            .replace("तुम क्या कर रहे हो", "क्या कर रहा है तू")
+            .replace("बकवास मत करो", "फालतू बात मत कर")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     fun expandCensoredSlang(input: String): String {
@@ -128,8 +145,8 @@ object SubtitleDialogueProcessor {
 
     private fun detectGenderFromName(name: String): Gender? {
         val tokens = name.uppercase().split(" ", "_", "-", ".")
-        if (tokens.any { it in femaleNameHints }) return Gender.FEMALE
-        if (tokens.any { it in maleNameHints }) return Gender.MALE
+        if (tokens.any { it in femaleNames }) return Gender.FEMALE
+        if (tokens.any { it in maleNames }) return Gender.MALE
         return null
     }
 
@@ -155,7 +172,7 @@ object SubtitleDialogueProcessor {
         if (line.contains('©') || line.contains('®') || line.contains('™')) return true
         val low = line.lowercase().trim()
         val blocked = listOf(
-            "स्लाइड करके बार", "सबटाइटल पर रखें", "hd dubber तैयार", "locked", "reset", "copyright",
+            "स्लाइड करके बार", "सबटाइटल पर रखें", "studio dubber", "locked", "reset", "copyright",
             "all rights reserved", "trademark", "rockstar games", "rockstar north", "take-two",
             "interactive software", "ported by", "modded by", "loading...", "saving..."
         )
