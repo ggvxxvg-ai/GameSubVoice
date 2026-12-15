@@ -33,6 +33,7 @@ class MainActivity : AppCompatActivity() {
     private var cinemaMode = true
     private var uncensoredActionMode = true
     private var translateEnToHi = true
+    private var smartNarratorMode = false
 
     private var studioManager: KokoroStudioManager? = null
     private var translatorPreview: SubtitleTranslator? = null
@@ -57,6 +58,7 @@ class MainActivity : AppCompatActivity() {
                 putExtra(SubtitleVoiceService.EXTRA_CINEMA_MODE, cinemaMode)
                 putExtra(SubtitleVoiceService.EXTRA_UNCENSORED, uncensoredActionMode)
                 putExtra(SubtitleVoiceService.EXTRA_TRANSLATE_EN_TO_HI, translateEnToHi)
+                putExtra(SubtitleVoiceService.EXTRA_NARRATOR_MODE, smartNarratorMode)
             }
             ContextCompat.startForegroundService(this, serviceIntent)
             Toast.makeText(this, "GameSub Voice v9.0 तैयार है!", Toast.LENGTH_LONG).show()
@@ -156,6 +158,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // पुरानी सेटिंग्स के साथ जुड़ा नया स्मार्ट नरेटर स्विच बटन
+        val narratorSwitch = Switch(this).apply {
+            text = "🎭 Smart AI Narrator (पहले विश्लेषण व नरेट, फिर डायलॉग)"
+            setTextColor(Color.parseColor("#CE93D8"))
+            isChecked = smartNarratorMode
+            setPadding(0, 8, 0, 6)
+            setOnCheckedChangeListener { _, isChecked ->
+                smartNarratorMode = isChecked
+                savePreferences()
+            }
+        }
+
         val btnTestVoices = Button(this).apply {
             text = "🔊 Test Natural Male & Female Voice"
             setBackgroundColor(Color.parseColor("#00695C"))
@@ -170,6 +184,7 @@ class MainActivity : AppCompatActivity() {
         studioCard.addView(btnDownload320)
         studioCard.addView(translatorStatusText)
         studioCard.addView(translateCheck)
+        studioCard.addView(narratorSwitch)
         studioCard.addView(btnTestVoices)
 
         val langLabel = TextView(this).apply { text = "सबटाइटल भाषा मोड:"; setTextColor(Color.WHITE); textSize = 15f }
@@ -286,19 +301,26 @@ class MainActivity : AppCompatActivity() {
 
         CoroutineScope(Dispatchers.IO).launch {
             val useHindi = translateEnToHi || selectedLang == "HI"
-            val mRaw = "Carl, where are we going right now?"
-            val fRaw = "Get in the car! We don't have much time!"
-
-            val mLine = if (translateEnToHi && tr != null) SubtitleDialogueProcessor.naturalizeHindiDialogue(tr.translateEnToHi(mRaw)) else mRaw
-            val fLine = if (translateEnToHi && tr != null) SubtitleDialogueProcessor.naturalizeHindiDialogue(tr.translateEnToHi(fRaw)) else fRaw
-
-            withContext(Dispatchers.Main) {
-                translatorStatusText.text = "🔊 $mLine | $fLine"
+            val sampleRaw = "Carl: Get in the car! We have to move right now!"
+            val turns = SubtitleDialogueProcessor.parseConversationTurns(
+                sampleRaw, uncensoredActionMode, smartNarratorMode, useHindi
+            )
+            val turn = turns.firstOrNull() ?: return@launch
+            val spoken = if (translateEnToHi && tr != null) {
+                SubtitleDialogueProcessor.naturalizeHindiDialogue(tr.translateEnToHi(turn.line))
+            } else {
+                turn.line
             }
 
-            mgr.speakExpressiveBlocking(mLine, useHindi, isFemale = false, speed = speechRate, isQuestion = true)
-            Thread.sleep(240L)
-            mgr.speakExpressiveBlocking(fLine, useHindi, isFemale = true, speed = speechRate, isExcited = true)
+            withContext(Dispatchers.Main) {
+                translatorStatusText.text = if (smartNarratorMode) "🎭 ${turn.narration} | $spoken" else "🔊 $spoken"
+            }
+
+            if (smartNarratorMode && turn.narration.isNotEmpty()) {
+                mgr.speakExpressiveBlocking(turn.narration, useHindi, isFemale = false, speed = speechRate)
+                Thread.sleep(180L)
+            }
+            mgr.speakExpressiveBlocking(spoken, useHindi, isFemale = turn.gender == SubtitleDialogueProcessor.Gender.FEMALE, speed = speechRate, isQuestion = turn.isQuestion, isExcited = turn.isExcited)
         }
     }
 
@@ -307,7 +329,7 @@ class MainActivity : AppCompatActivity() {
             putString("lang", selectedLang); putFloat("speed", speechRate)
             putBoolean("contrast", highContrastMode); putBoolean("gender", dualGenderMode)
             putBoolean("cinema", cinemaMode); putBoolean("uncensored", uncensoredActionMode)
-            putBoolean("translateEnToHi", translateEnToHi); apply()
+            putBoolean("translateEnToHi", translateEnToHi); putBoolean("narratorMode", smartNarratorMode); apply()
         }
     }
 
@@ -320,6 +342,7 @@ class MainActivity : AppCompatActivity() {
         cinemaMode = p.getBoolean("cinema", true)
         uncensoredActionMode = p.getBoolean("uncensored", true)
         translateEnToHi = p.getBoolean("translateEnToHi", true)
+        smartNarratorMode = p.getBoolean("narratorMode", false)
     }
 
     private fun checkOverlayAndStart() {
