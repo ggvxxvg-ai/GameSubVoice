@@ -12,8 +12,6 @@ import android.media.*
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.*
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.text.TextUtils
 import android.util.DisplayMetrics
 import android.view.*
@@ -27,7 +25,6 @@ import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.*
-import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.math.abs
 
@@ -43,10 +40,9 @@ class SubtitleVoiceService : Service() {
         const val EXTRA_ACTING = "EXTRA_ACTING"
         const val EXTRA_CINEMA_MODE = "EXTRA_CINEMA_MODE"
         const val EXTRA_UNCENSORED = "EXTRA_UNCENSORED"
-        const val EXTRA_USE_SHERPA = "EXTRA_USE_SHERPA"
         const val EXTRA_TRANSLATE_EN_TO_HI = "EXTRA_TRANSLATE_EN_TO_HI"
-        private const val CHANNEL_ID = "game_sub_voice_v80"
-        private const val NOTIFICATION_ID = 780
+        private const val CHANNEL_ID = "game_sub_voice_v90"
+        private const val NOTIFICATION_ID = 790
     }
 
     private inner class DraggableBarLayout(context: Context) : LinearLayout(context) {
@@ -99,16 +95,11 @@ class SubtitleVoiceService : Service() {
     private lateinit var boxParams: WindowManager.LayoutParams
     private lateinit var barParams: WindowManager.LayoutParams
 
-    private var sherpaManager: SherpaTtsManager? = null
+    private var studioManager: KokoroStudioManager? = null
     private var subtitleTranslator: SubtitleTranslator? = null
-    @Volatile private var fallbackTts: TextToSpeech? = null
-    @Volatile private var isFallbackTtsReady = false
     @Volatile private var isReadingActive = true
     @Volatile private var isReconfiguring = false
     @Volatile private var isCaptureVisible = true
-
-    @Volatile private var diagReason = "सबटाइटल का इंतज़ार"
-    @Volatile private var diagRawOcr = ""
 
     private var isBoxLocked = false
     private var isBarCollapsed = false
@@ -120,12 +111,11 @@ class SubtitleVoiceService : Service() {
     private var screenDensity = 320
 
     private var langCode = "AUTO"
-    private var baseSpeechRate = 1.15f
+    private var baseSpeechRate = 1.08f
     private var highContrastMode = true
     private var dualGenderMode = true
     private var cinemaMode = true
     private var uncensoredActionMode = true
-    private var useBuiltInSherpa = true
     private var translateEnToHi = true
 
     private lateinit var recognizer: TextRecognizer
@@ -148,7 +138,7 @@ class SubtitleVoiceService : Service() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         captureThread = HandlerThread("SubCaptureThread").apply { start() }
         captureHandler = Handler(captureThread!!.looper)
-        sherpaManager = SherpaTtsManager(applicationContext)
+        studioManager = KokoroStudioManager(applicationContext)
         subtitleTranslator = SubtitleTranslator()
         updateScreenMetrics()
         displayManager.registerDisplayListener(displayListener, mainHandler)
@@ -168,19 +158,16 @@ class SubtitleVoiceService : Service() {
                 @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_RESULT_DATA)
             }
             langCode = intent.getStringExtra(EXTRA_LANG) ?: "AUTO"
-            baseSpeechRate = intent.getFloatExtra(EXTRA_SPEED, 1.15f)
+            baseSpeechRate = intent.getFloatExtra(EXTRA_SPEED, 1.08f)
             highContrastMode = intent.getBooleanExtra(EXTRA_CONTRAST, true)
             dualGenderMode = intent.getBooleanExtra(EXTRA_ACTING, true)
             cinemaMode = intent.getBooleanExtra(EXTRA_CINEMA_MODE, true)
             uncensoredActionMode = intent.getBooleanExtra(EXTRA_UNCENSORED, true)
-            useBuiltInSherpa = intent.getBooleanExtra(EXTRA_USE_SHERPA, true)
             translateEnToHi = intent.getBooleanExtra(EXTRA_TRANSLATE_EN_TO_HI, true)
 
             recognizer = if (langCode == "EN") TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             else TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
 
-            initFallbackTts()
-            serviceScope.launch(Dispatchers.IO) { sherpaManager?.prepareAssetsIfNeeded() }
             setupOverlays()
             if (resultData != null && mediaProjection == null) startScreenCapture(resultCode, resultData)
         }
@@ -223,23 +210,6 @@ class SubtitleVoiceService : Service() {
             @Suppress("DEPRECATION") windowManager.defaultDisplay.getRealMetrics(m)
             screenWidth = m.widthPixels.coerceAtLeast(320); screenHeight = m.heightPixels.coerceAtLeast(320)
             screenDensity = m.densityDpi
-        }
-    }
-
-    private fun initFallbackTts() {
-        isFallbackTtsReady = false
-        try { fallbackTts?.stop(); fallbackTts?.shutdown() } catch (_: Exception) {}
-        fallbackTts = TextToSpeech(applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                fallbackTts?.language = if (translateEnToHi || langCode == "HI") Locale("hi", "IN") else Locale.US
-                fallbackTts?.setSpeechRate(baseSpeechRate)
-                fallbackTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) {}
-                    override fun onDone(id: String?) {}
-                    @Deprecated("Deprecated in Java") override fun onError(id: String?) {}
-                })
-                isFallbackTtsReady = true
-            }
         }
     }
 
@@ -330,7 +300,7 @@ class SubtitleVoiceService : Service() {
             text = "⏸"; setTextColor(Color.parseColor("#00E676")); textSize = 15f; setPadding(14, 6, 14, 6)
             setOnClickListener {
                 isReadingActive = !isReadingActive; text = if (isReadingActive) "⏸" else "▶"
-                if (!isReadingActive) { sherpaManager?.stop(); fallbackTts?.stop(); updateLiveTicker("⏸ Paused") }
+                if (!isReadingActive) { studioManager?.stop(); updateLiveTicker("⏸ Paused") }
                 else { lastSpokenText = ""; updateLiveTicker("👀 Scanning...") }
             }
         }
@@ -340,7 +310,7 @@ class SubtitleVoiceService : Service() {
             setOnClickListener {
                 translateEnToHi = !translateEnToHi; text = if (translateEnToHi) "🌐HI" else "EN"
                 setTextColor(if (translateEnToHi) Color.parseColor("#FFD54F") else Color.WHITE); lastSpokenText = ""
-                updateLiveTicker(if (translateEnToHi) "🌐 EN → HI Voice ON" else "🔤 Original Voice")
+                updateLiveTicker(if (translateEnToHi) "🌐 EN → HI Dub ON" else "🔤 Original Voice")
             }
         }
         val btnLock = TextView(this).apply {
@@ -355,13 +325,13 @@ class SubtitleVoiceService : Service() {
         }
         val btnReset = TextView(this).apply {
             text = "↻"; setTextColor(Color.parseColor("#FFD54F")); textSize = 16f; setPadding(12, 6, 12, 6)
-            setOnClickListener { lastSpokenText = ""; pendingCandidateText = ""; sherpaManager?.stop(); updateScreenMetrics(); swapImageReaderSurface(); initFallbackTts(); updateLiveTicker("↻ Reset") }
+            setOnClickListener { lastSpokenText = ""; pendingCandidateText = ""; studioManager?.stop(); updateScreenMetrics(); swapImageReaderSurface(); updateLiveTicker("↻ Reset") }
         }
         val btnDiag = TextView(this).apply {
             text = "🩺"; setTextColor(Color.parseColor("#40C4FF")); textSize = 15f; setPadding(12, 6, 12, 6)
             setOnClickListener {
-                val msg = "Frames:$totalFramesReceived | Model:${subtitleTranslator?.isModelReady} | $diagReason"
-                updateLiveTicker("🩺 $msg"); Toast.makeText(this@SubtitleVoiceService, msg, Toast.LENGTH_LONG).show()
+                val info = "Pack320:${studioManager?.is320MbPackInstalled()} | Frames:$totalFramesReceived | ${studioManager?.lastStatus}"
+                updateLiveTicker("🩺 $info"); Toast.makeText(this@SubtitleVoiceService, info, Toast.LENGTH_LONG).show()
             }
         }
         val btnCollapse = TextView(this).apply {
@@ -378,7 +348,7 @@ class SubtitleVoiceService : Service() {
         controlBar.addView(btnReset); controlBar.addView(btnDiag); controlBar.addView(btnCollapse); controlBar.addView(btnClose)
 
         liveTickerView = TextView(this).apply {
-            text = if (translateEnToHi) "🌐 EN→HI HD Dubber तैयार है" else "🧠 HD Dubber तैयार है"
+            text = "🎙️ Studio Context Dubber v9.0 तैयार"
             textSize = 11f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; maxWidth = 720
             setTextColor(Color.parseColor("#E0F2F1")); background = GradientDrawable().apply { setColor(Color.parseColor("#CC000000")); cornerRadius = 16f }; setPadding(16, 4, 16, 4)
         }
@@ -406,7 +376,7 @@ class SubtitleVoiceService : Service() {
 
         val reader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2)
         attachImageListener(reader); imageReader = reader
-        virtualDisplay = mediaProjection?.createVirtualDisplay("SubCaptureV80", screenWidth, screenHeight, screenDensity, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, captureHandler)
+        virtualDisplay = mediaProjection?.createVirtualDisplay("SubCaptureV90", screenWidth, screenHeight, screenDensity, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, captureHandler)
         startAutoScanLoop()
     }
 
@@ -445,7 +415,6 @@ class SubtitleVoiceService : Service() {
 
                             val turns = SubtitleDialogueProcessor.parseConversationTurns(rawText, uncensoredActionMode)
                             val combined = turns.joinToString(" ") { it.line }.trim()
-                            diagRawOcr = combined
 
                             if (combined.isEmpty()) {
                                 emptyScanCount++; if (emptyScanCount >= 4) lastSpokenText = ""
@@ -453,20 +422,18 @@ class SubtitleVoiceService : Service() {
                                 SubtitleDialogueProcessor.similarityPct(combined, lastSpokenText) < 65
                             ) {
                                 emptyScanCount = 0
-                                val ready = if (uncensoredActionMode) (combined == pendingCandidateText || combined.length >= 4)
-                                else (combined == pendingCandidateText || combined.length > 15)
-
-                                if (ready) {
+                                // पूरा वाक्य स्थिर होने पर ही बोलें ताकि अधूरे अक्षर न टूटें
+                                if (combined == pendingCandidateText) {
                                     lastSpokenText = combined; pendingCandidateText = ""
                                     val finalTurns = if (translateEnToHi && subtitleTranslator != null) {
                                         turns.map { t ->
                                             val exp = SubtitleDialogueProcessor.expandAbbreviations(t.line)
                                             val hi = subtitleTranslator!!.translateEnToHi(exp)
-                                            t.copy(line = hi.ifEmpty { exp })
+                                            val naturalHi = SubtitleDialogueProcessor.naturalizeHindiDialogue(hi.ifEmpty { exp })
+                                            t.copy(line = naturalHi)
                                         }
                                     } else turns
 
-                                    diagReason = "बोला गया"
                                     updateLiveTicker(finalTurns.joinToString(" | ") { "${if (it.gender == SubtitleDialogueProcessor.Gender.FEMALE) "👩" else "👨"} ${it.line}" })
                                     speakTurns(finalTurns)
                                 } else {
@@ -485,35 +452,24 @@ class SubtitleVoiceService : Service() {
         if (turns.isEmpty()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
             audioManager.requestAudioFocus(req)
         }
-        val mgr = sherpaManager
-        if (useBuiltInSherpa && mgr != null && mgr.hasBundledModels()) {
-            withContext(Dispatchers.IO) {
-                turns.forEachIndexed { idx, turn ->
-                    if (!isReadingActive) return@forEachIndexed
-                    val line = SubtitleDialogueProcessor.expandAbbreviations(turn.line)
-                    if (line.isEmpty()) return@forEachIndexed
-                    val isHindi = if (langCode == "AUTO") line.any { it in '\u0900'..'\u097F' } else (langCode == "HI")
-                    val isFem = dualGenderMode && (turn.gender == SubtitleDialogueProcessor.Gender.FEMALE)
-                    val hasName = turn.speaker.isNotEmpty() && !turn.speaker.startsWith("TURN_")
-                    if (!cinemaMode && dualGenderMode && hasName) { mgr.speakBlocking(turn.speaker, isHindi, isFem, baseSpeechRate * 0.95f, 1.0f); delay(140L) }
-                    val spd = if (turn.isWhisper) 0.88f else if (line.contains("!")) 1.05f else 1.0f
-                    val pit = if (turn.isWhisper) 0.96f else if (line.contains("!")) 1.03f else 1.0f
-                    mgr.speakBlocking(line, isHindi, isFem, baseSpeechRate * spd, pit)
-                    if (idx < turns.lastIndex) delay(220L)
-                }
-            }
-        } else if (isFallbackTtsReady) {
-            val uid = System.currentTimeMillis()
+        val mgr = studioManager ?: return
+        withContext(Dispatchers.IO) {
             turns.forEachIndexed { idx, turn ->
+                if (!isReadingActive) return@forEachIndexed
                 val line = SubtitleDialogueProcessor.expandAbbreviations(turn.line)
+                if (line.isEmpty()) return@forEachIndexed
                 val isHindi = if (langCode == "AUTO") line.any { it in '\u0900'..'\u097F' } else (langCode == "HI")
-                fallbackTts?.language = if (isHindi) Locale("hi", "IN") else Locale.US
-                fallbackTts?.setPitch(if (dualGenderMode && turn.gender == SubtitleDialogueProcessor.Gender.FEMALE) 1.06f else 0.95f)
-                fallbackTts?.setSpeechRate(baseSpeechRate)
-                fallbackTts?.speak(line, if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "fb_${uid}_$idx")
+                val isFem = dualGenderMode && (turn.gender == SubtitleDialogueProcessor.Gender.FEMALE)
+                val hasName = turn.speaker.isNotEmpty() && !turn.speaker.startsWith("TURN_")
+                if (!cinemaMode && dualGenderMode && hasName) {
+                    mgr.speakExpressiveBlocking(turn.speaker, isHindi, isFem, baseSpeechRate * 0.95f)
+                    delay(140L)
+                }
+                mgr.speakExpressiveBlocking(line, isHindi, isFem, baseSpeechRate, turn.isQuestion, turn.isExcited)
+                if (idx < turns.lastIndex) delay(220L)
             }
         }
     }
@@ -542,17 +498,16 @@ class SubtitleVoiceService : Service() {
 
     private fun buildNotification(): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL_ID, "GameSub Voice v8.0", NotificationManager.IMPORTANCE_LOW))
+            getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL_ID, "GameSub Voice v9.0", NotificationManager.IMPORTANCE_LOW))
         }
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID) else @Suppress("DEPRECATION") Notification.Builder(this)
-        return b.setContentTitle("GameSub Voice v8.0 (HD + EN→HI Dub)").setContentText("हाई-क्वालिटी वॉइस और हिंदी डबिंग सक्रिय").setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
+        return b.setContentTitle("GameSub Voice v9.0 (320MB Studio)").setContentText("पूरा वाक्य समझकर प्राकृतिक हिंदी-इंग्लिश डबिंग सक्रिय").setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(debouncedResizeRunnable); scanJob?.cancel(); serviceScope.cancel()
         try { displayManager.unregisterDisplayListener(displayListener) } catch (_: Exception) {}
-        sherpaManager?.releaseAll(); subtitleTranslator?.close()
-        try { fallbackTts?.stop(); fallbackTts?.shutdown() } catch (_: Exception) {}
+        studioManager?.releaseAll(); subtitleTranslator?.close()
         if (::recognizer.isInitialized) recognizer.close()
         clearCachedFrame(); virtualDisplay?.release(); imageReader?.close(); mediaProjection?.stop(); captureThread?.quitSafely()
         subtitleBoxView?.let { windowManager.removeView(it) }; barContainerView?.let { windowManager.removeView(it) }
