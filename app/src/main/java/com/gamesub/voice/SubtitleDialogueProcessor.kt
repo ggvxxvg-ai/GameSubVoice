@@ -10,6 +10,7 @@ object SubtitleDialogueProcessor {
         val speaker: String,
         val line: String,
         val gender: Gender,
+        val narration: String = "",
         val isQuestion: Boolean = false,
         val isExcited: Boolean = false
     )
@@ -32,8 +33,12 @@ object SubtitleDialogueProcessor {
         "MAN", "BOY", "GUY", "DAD", "FATHER", "BROTHER", "KING", "MALE", "HE", "SIR", "BOSS", "BHAI"
     )
 
-    // पहले पूरे सबटाइटल बॉक्स की लाइनों को जोड़कर पूरा वाक्य व भाव समझना
-    fun parseConversationTurns(raw: String, uncensoredActionMode: Boolean): List<DialogueTurn> {
+    fun parseConversationTurns(
+        raw: String,
+        uncensoredActionMode: Boolean,
+        narratorMode: Boolean = false,
+        preferHindiNarration: Boolean = true
+    ): List<DialogueTurn> {
         val validLines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() && !isIgnoredLine(it) }
         if (validLines.isEmpty()) return emptyList()
 
@@ -50,17 +55,14 @@ object SubtitleDialogueProcessor {
         } else if (validLines.size >= 2 && validLines[0].contains(":") && validLines[1].contains(":")) {
             segments.addAll(validLines)
         } else {
-            // बहु-पंक्ति सबटाइटल को एक पूरे वाक्य में जोड़ें ताकि वाक्य बीच में न टूटे
-            val joined = validLines.joinToString(" ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
+            val joined = validLines.joinToString(" ").replace(Regex("\\s+"), " ").trim()
             segments.add(joined)
         }
 
         val now = System.currentTimeMillis()
         val out = mutableListOf<DialogueTurn>()
         segments.forEachIndexed { idx, seg ->
-            val t = analyzeSingleTurn(seg, idx, segments.size, now, uncensoredActionMode)
+            val t = analyzeSingleTurn(seg, idx, segments.size, now, uncensoredActionMode, narratorMode, preferHindiNarration)
             if (t.line.isNotEmpty()) {
                 out.add(t)
                 lastTurnGender = t.gender
@@ -76,7 +78,9 @@ object SubtitleDialogueProcessor {
         turnIndex: Int,
         totalInBox: Int,
         nowMs: Long,
-        uncensored: Boolean
+        uncensored: Boolean,
+        narratorMode: Boolean,
+        preferHindiNarration: Boolean
     ): DialogueTurn {
         var text = rawSeg
         var speaker = ""
@@ -106,7 +110,7 @@ object SubtitleDialogueProcessor {
         }
 
         val isQuestion = text.endsWith("?")
-        val isExcited = text.endsWith("!") || text.uppercase() == text && text.length >= 6
+        val isExcited = text.endsWith("!") || (text.uppercase() == text && text.length >= 6)
 
         val grammarGender = detectGenderFromDialogueGrammar(text)
         val finalGender = when {
@@ -117,10 +121,54 @@ object SubtitleDialogueProcessor {
             else -> Gender.MALE
         }
         if (speaker.isEmpty() && totalInBox >= 2) speaker = "TURN_$turnIndex"
-        return DialogueTurn(speaker, text, finalGender, isQuestion, isExcited)
+
+        val narration = if (narratorMode) {
+            buildNarratorLead(speaker, text, finalGender, isQuestion, isExcited, preferHindiNarration)
+        } else {
+            ""
+        }
+
+        return DialogueTurn(speaker, text, finalGender, narration, isQuestion, isExcited)
     }
 
-    // अनुवादित हिंदी वाक्य को बोलचाल की स्वाभाविक हिंदी में सुधारना
+    private fun buildNarratorLead(
+        speaker: String,
+        line: String,
+        gender: Gender,
+        isQuestion: Boolean,
+        isExcited: Boolean,
+        preferHindi: Boolean
+    ): String {
+        val low = line.lowercase()
+        val hasActorName = speaker.isNotEmpty() && !speaker.startsWith("TURN_")
+        val actorLabel = if (hasActorName) speaker else if (preferHindi) {
+            if (gender == Gender.FEMALE) "महिला किरदार" else "पुरुष किरदार"
+        } else {
+            if (gender == Gender.FEMALE) "Female character" else "Male character"
+        }
+
+        val hasLaughter = low.contains("haha") || low.contains("lol") || low.contains("ha ha") || line.contains("हँस")
+        val hasThreatOrAction = low.contains("kill") || low.contains("shoot") || low.contains("run") ||
+                low.contains("watch out") || low.contains("follow") || low.contains("stop") ||
+                low.contains("gun") || low.contains("car") || low.contains("पुलिस") || low.contains("भाग")
+
+        return if (preferHindi) {
+            when {
+                hasLaughter -> "$actorLabel मज़ाकिया अंदाज़ में कह रहा है कि शायद आगे कोई मज़ेदार मोड़ आ सकता है:"
+                hasThreatOrAction || isExcited -> "$actorLabel तनाव या तेज़ कदम उठाने के संकेत के साथ कह रहा है, जिससे आगे टकराव या पीछा शुरू हो सकता है:"
+                isQuestion -> "$actorLabel स्थिति साफ़ करने के लिए सवाल पूछ रहा है:"
+                else -> "$actorLabel अपनी बात आगे बढ़ाते हुए कह रहा है:"
+            }
+        } else {
+            when {
+                hasLaughter -> "$actorLabel speaks with a laugh, hinting at a lighter or teasing turn ahead:"
+                hasThreatOrAction || isExcited -> "$actorLabel signals urgency or action, pointing toward rising tension or movement:"
+                isQuestion -> "$actorLabel asks a key question to probe what happens next:"
+                else -> "$actorLabel sets up the next beat of the scene:"
+            }
+        }
+    }
+
     fun naturalizeHindiDialogue(hindiText: String): String {
         return hindiText.trim()
             .replace("क्या ऊपर है", "क्या हाल है")
