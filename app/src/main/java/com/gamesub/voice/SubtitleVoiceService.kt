@@ -68,10 +68,8 @@ class SubtitleVoiceService : Service() {
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startRawX = ev.rawX
-                    startRawY = ev.rawY
-                    startParamX = barParams.x
-                    startParamY = barParams.y
+                    startRawX = ev.rawX; startRawY = ev.rawY
+                    startParamX = barParams.x; startParamY = barParams.y
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (abs(ev.rawX - startRawX) > touchSlop || abs(ev.rawY - startRawY) > touchSlop) {
@@ -85,10 +83,8 @@ class SubtitleVoiceService : Service() {
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startRawX = event.rawX
-                    startRawY = event.rawY
-                    startParamX = barParams.x
-                    startParamY = barParams.y
+                    startRawX = event.rawX; startRawY = event.rawY
+                    startParamX = barParams.x; startParamY = barParams.y
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -170,25 +166,20 @@ class SubtitleVoiceService : Service() {
     private val femaleNameHints = setOf(
         "KENDL", "CATALINA", "MARIA", "DENISE", "MILLIE", "BARBARA", "HELGA", "KATIE",
         "MICHELLE", "LISA", "SARAH", "ANNA", "EMMA", "SOPHIA", "MAYA", "PRIYA", "ANJALI",
-        "NEHA", "POOJA", "RANI", "SITA", "RADHA", "KAVITA", "SUNITA", "RIYA", "SHREYA",
-        "DIVYA", "NISHA", "AARTI", "MEERA", "GEETA", "REKHA", "SWATI", "KOMAL", "SNEHA",
-        "WOMAN", "GIRL", "LADY", "MOM", "MOTHER", "SISTER", "QUEEN", "PRINCESS", "ACTRESS",
-        "FEMALE", "SHE", "MA'AM", "MADAM", "AUNT", "DIDI", "BEHEN", "MAA", "MUMMY", "BHABHI"
+        "NEHA", "POOJA", "RANI", "SITA", "RADHA", "WOMAN", "GIRL", "LADY", "MOM", "MOTHER",
+        "SISTER", "QUEEN", "PRINCESS", "FEMALE", "SHE", "MA'AM", "MADAM", "DIDI", "MAA"
     )
 
     private val maleNameHints = setOf(
         "CARL", "CJ", "SWEET", "RYDER", "SMOKE", "CESAR", "WOOZIE", "TENPENNY", "PULASKI",
         "TRUTH", "ZERO", "TORENO", "TOMMY", "LANCE", "SONNY", "MICHAEL", "FRANKLIN", "TREVOR",
         "ARTHUR", "JOHN", "DUTCH", "RAHUL", "AMIT", "RAJ", "VIJAY", "ARJUN", "VIKRAM",
-        "ROHIT", "SUMIT", "ANKIT", "DEEPAK", "SURESH", "RAMESH", "RAJESH", "MANISH", "AJAY",
-        "SANJAY", "ARUN", "VARUN", "KARAN", "NIKHIL", "ABHISHEK", "MAN", "BOY", "GUY",
-        "DAD", "FATHER", "BROTHER", "KING", "PRINCE", "MALE", "HE", "SIR", "BOSS", "BHAI", "PAPA"
+        "MAN", "BOY", "GUY", "DAD", "FATHER", "BROTHER", "KING", "MALE", "HE", "SIR", "BOSS", "BHAI"
     )
 
     private lateinit var recognizer: TextRecognizer
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var scanJob: Job? = null
-
     private val debouncedResizeRunnable = Runnable { performSafeLandscapeResize() }
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -260,14 +251,11 @@ class SubtitleVoiceService : Service() {
     }
 
     private fun performSafeLandscapeResize() {
-        val oldW = screenWidth
-        val oldH = screenHeight
+        val oldW = screenWidth; val oldH = screenHeight
         updateScreenMetrics()
         if (oldW == screenWidth && oldH == screenHeight) return
-
         swapImageReaderSurface()
         restoreOverlayPositions()
-
         lastSpokenText = ""
         updateLiveTicker("🔄 Screen (${screenWidth}x${screenHeight})")
     }
@@ -279,16 +267,11 @@ class SubtitleVoiceService : Service() {
             clearCachedFrame()
             val newReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2)
             attachImageListener(newReader)
-
             vd.resize(screenWidth, screenHeight, screenDensity)
             vd.setSurface(newReader.surface)
-
             val oldReader = imageReader
             imageReader = newReader
-            try {
-                oldReader?.setOnImageAvailableListener(null, null)
-                oldReader?.close()
-            } catch (_: Exception) {}
+            try { oldReader?.setOnImageAvailableListener(null, null); oldReader?.close() } catch (_: Exception) {}
         } catch (e: Exception) {
             diagReason = "Resize Surface Error: ${e.message}"
         } finally {
@@ -297,10 +280,7 @@ class SubtitleVoiceService : Service() {
     }
 
     private fun clearCachedFrame() {
-        synchronized(frameLock) {
-            cachedFullBitmap?.recycle()
-            cachedFullBitmap = null
-        }
+        synchronized(frameLock) { cachedFullBitmap?.recycle(); cachedFullBitmap = null }
     }
 
     private fun updateScreenMetrics() {
@@ -359,52 +339,37 @@ class SubtitleVoiceService : Service() {
     }
 
     private fun saveOverlayPositions() {
-        val orientKey = if (screenWidth > screenHeight) "land" else "port"
+        val k = if (screenWidth > screenHeight) "land" else "port"
         getSharedPreferences("GameSubPrefs", Context.MODE_PRIVATE).edit().apply {
-            putInt("box_x_$orientKey", boxParams.x)
-            putInt("box_y_$orientKey", boxParams.y)
-            putInt("box_w_$orientKey", boxParams.width)
-            putInt("box_h_$orientKey", boxParams.height)
-            putInt("bar_x_$orientKey", barParams.x)
-            putInt("bar_y_$orientKey", barParams.y)
+            putInt("box_x_$k", boxParams.x); putInt("box_y_$k", boxParams.y)
+            putInt("box_w_$k", boxParams.width); putInt("box_h_$k", boxParams.height)
+            putInt("bar_x_$k", barParams.x); putInt("bar_y_$k", barParams.y)
             apply()
         }
     }
 
     private fun restoreOverlayPositions() {
-        val orientKey = if (screenWidth > screenHeight) "land" else "port"
+        val k = if (screenWidth > screenHeight) "land" else "port"
         val p = getSharedPreferences("GameSubPrefs", Context.MODE_PRIVATE)
-
-        val defBoxW = (screenWidth * 0.80).toInt()
-        val defBoxH = (screenHeight * 0.16).toInt().coerceAtLeast(120)
-        val defBoxX = (screenWidth - defBoxW) / 2
-        val defBoxY = (screenHeight * 0.74).toInt()
-
-        boxParams.width = p.getInt("box_w_$orientKey", defBoxW).coerceIn(180, screenWidth)
-        boxParams.height = p.getInt("box_h_$orientKey", defBoxH).coerceIn(75, (screenHeight * 0.65).toInt())
-        boxParams.x = p.getInt("box_x_$orientKey", defBoxX).coerceIn(0, (screenWidth - boxParams.width).coerceAtLeast(0))
-        boxParams.y = p.getInt("box_y_$orientKey", defBoxY).coerceIn(0, (screenHeight - boxParams.height).coerceAtLeast(0))
-
-        val defBarX = (screenWidth * 0.14).toInt()
-        val defBarY = 56
-        barParams.x = p.getInt("bar_x_$orientKey", defBarX).coerceIn(0, (screenWidth - 140).coerceAtLeast(0))
-        barParams.y = p.getInt("bar_y_$orientKey", defBarY).coerceIn(0, (screenHeight - 90).coerceAtLeast(0))
-
+        val defW = (screenWidth * 0.80).toInt()
+        val defH = (screenHeight * 0.16).toInt().coerceAtLeast(120)
+        boxParams.width = p.getInt("box_w_$k", defW).coerceIn(180, screenWidth)
+        boxParams.height = p.getInt("box_h_$k", defH).coerceIn(75, (screenHeight * 0.65).toInt())
+        boxParams.x = p.getInt("box_x_$k", (screenWidth - boxParams.width) / 2).coerceIn(0, (screenWidth - boxParams.width).coerceAtLeast(0))
+        boxParams.y = p.getInt("box_y_$k", (screenHeight * 0.74).toInt()).coerceIn(0, (screenHeight - boxParams.height).coerceAtLeast(0))
+        barParams.x = p.getInt("bar_x_$k", (screenWidth * 0.10).toInt()).coerceIn(0, (screenWidth - 140).coerceAtLeast(0))
+        barParams.y = p.getInt("bar_y_$k", 56).coerceIn(0, (screenHeight - 90).coerceAtLeast(0))
         subtitleBoxView?.let { try { windowManager.updateViewLayout(it, boxParams) } catch (_: Exception) {} }
         barContainerView?.let { try { windowManager.updateViewLayout(it, barParams) } catch (_: Exception) {} }
     }
 
     private fun setupOverlays() {
         if (subtitleBoxView != null) return
-
         subtitleBoxView = FrameLayout(this)
         applyBoxBorderStyle(false)
 
         val resizeHandle = TextView(this).apply {
-            text = "↘"
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setTextColor(Color.BLACK)
+            text = "↘"; textSize = 18f; gravity = Gravity.CENTER; setTextColor(Color.BLACK)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#00E676"))
                 cornerRadii = floatArrayOf(12f, 12f, 0f, 0f, 12f, 12f, 0f, 0f)
@@ -421,8 +386,7 @@ class SubtitleVoiceService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (screenWidth * 0.10).toInt()
-            y = (screenHeight * 0.74).toInt()
+            x = (screenWidth * 0.10).toInt(); y = (screenHeight * 0.74).toInt()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
@@ -432,9 +396,7 @@ class SubtitleVoiceService : Service() {
         subtitleBoxView?.setOnTouchListener { _, e ->
             if (isBoxLocked) return@setOnTouchListener false
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    initX = boxParams.x; initY = boxParams.y; touchX = e.rawX; touchY = e.rawY; true
-                }
+                MotionEvent.ACTION_DOWN -> { initX = boxParams.x; initY = boxParams.y; touchX = e.rawX; touchY = e.rawY; true }
                 MotionEvent.ACTION_MOVE -> {
                     val maxX = (screenWidth - boxParams.width).coerceAtLeast(0)
                     val maxY = (screenHeight - boxParams.height).coerceAtLeast(0)
@@ -451,11 +413,30 @@ class SubtitleVoiceService : Service() {
         resizeHandle.setOnTouchListener { _, e ->
             if (isBoxLocked) return@setOnTouchListener false
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    initW = boxParams.width; initH = boxParams.height; touchX = e.rawX; touchY = e.rawY; true
-                }
+                MotionEvent.ACTION_DOWN -> { initW = boxParams.width; initH = boxParams.height; touchX = e.rawX; touchY = e.rawY; true }
                 MotionEvent.ACTION_MOVE -> {
                     val maxW = (screenWidth - boxParams.x).coerceAtLeast(180)
                     val maxH = (screenHeight - boxParams.y).coerceAtLeast(75)
                     boxParams.width = (initW + (e.rawX - touchX).toInt()).coerceIn(180, maxW)
-                    boxParams.height = (initH +
+                    boxParams.height = (initH + (e.rawY - touchY).toInt()).coerceIn(75, maxH)
+                    windowManager.updateViewLayout(subtitleBoxView, boxParams); true
+                }
+                MotionEvent.ACTION_UP -> { lastSpokenText = ""; saveOverlayPositions(); true }
+                else -> false
+            }
+        }
+        windowManager.addView(subtitleBoxView, boxParams)
+
+        barContainerView = DraggableBarLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+        }
+
+        val controlBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#E6161616")); cornerRadius = 36f; setStroke(3, Color.parseColor("#8800E676"))
+            }
+            setPadding(16, 10, 16, 10)
+        }
+
+        val dragGrip = 
