@@ -21,12 +21,41 @@ jobs:
 
       - name: Download Sherpa-ONNX AAR & High-Quality Male-Female Models
         run: |
+          set -e
           mkdir -p app/libs
-          curl -L --fail -o app/libs/sherpa-onnx.aar \
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.10.30/sherpa-onnx-1.10.30.aar" || {
-            AAR_URL=$(curl -s https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/latest | grep -oE 'https://[^"]+\.aar' | head -n 1)
-            curl -L --fail -o app/libs/sherpa-onnx.aar "$AAR_URL"
-          }
+          AAR_URL=""
+
+          # 1. Authenticated GitHub API से नवीनतम .aar लिंक खोजें
+          AAR_URL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases?per_page=25" \
+            | grep -oE 'https://[^"]+\.aar' | head -n 1 || true)
+
+          # 2. बैकअप 1: Hugging Face (csukuangfj/sherpa-onnx-apk) से .aar खोजें
+          if [ -z "$AAR_URL" ]; then
+            HF_FILE=$(curl -s "https://huggingface.co/api/models/csukuangfj/sherpa-onnx-apk" \
+              | grep -oE '"rfilename":"[^"]+\.aar"' | head -n 1 | cut -d'"' -f4 || true)
+            if [ -n "$HF_FILE" ]; then
+              AAR_URL="https://huggingface.co/csukuangfj/sherpa-onnx-apk/resolve/main/${HF_FILE}"
+            fi
+          fi
+
+          # 3. बैकअप 2: Hugging Face (csukuangfj/sherpa-onnx-aar) से .aar खोजें
+          if [ -z "$AAR_URL" ]; then
+            HF_AAR=$(curl -s "https://huggingface.co/api/models/csukuangfj/sherpa-onnx-aar" \
+              | grep -oE '"rfilename":"[^"]+\.aar"' | head -n 1 | cut -d'"' -f4 || true)
+            if [ -n "$HF_AAR" ]; then
+              AAR_URL="https://huggingface.co/csukuangfj/sherpa-onnx-aar/resolve/main/${HF_AAR}"
+            fi
+          fi
+
+          if [ -z "$AAR_URL" ]; then
+            echo "ERROR: sherpa-onnx.aar का लिंक नहीं मिला"
+            exit 1
+          fi
+
+          echo "Downloading AAR: $AAR_URL"
+          curl -L --fail -o app/libs/sherpa-onnx.aar "$AAR_URL"
+          unzip -tq app/libs/sherpa-onnx.aar
 
           mkdir -p /tmp/sherpa_dl app/src/main/assets/sherpa
           cd /tmp/sherpa_dl
@@ -42,8 +71,8 @@ jobs:
               curl -L --fail -o "${FALLBACK}.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/${FALLBACK}.tar.bz2"
             fi
             tar -xjf "${MODEL_NAME}.tar.bz2"
-            cp "${MODEL_NAME}"/*.onnx "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/${SLOT}.onnx"
-            cp "${MODEL_NAME}/tokens.txt" "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/${SLOT}_tokens.txt"
+            cp -f "${MODEL_NAME}"/*.onnx "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/${SLOT}.onnx"
+            cp -f "${MODEL_NAME}/tokens.txt" "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/${SLOT}_tokens.txt"
             if [ ! -d "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/espeak-ng-data" ]; then
               cp -r "${MODEL_NAME}/espeak-ng-data" "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/"
             fi
