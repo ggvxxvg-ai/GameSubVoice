@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.SystemClock
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
@@ -11,14 +12,15 @@ import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 class SherpaTtsManager(private val context: Context) {
 
     enum class VoiceSlot(val onnxFile: String, val tokensFile: String, val label: String) {
-        EN_MALE("en_male.onnx", "en_male_tokens.txt", "Ryan HD (EN Male)"),
-        EN_FEMALE("en_female.onnx", "en_female_tokens.txt", "Lessac HD (EN Female)"),
-        HI_MALE("hi_male.onnx", "hi_male_tokens.txt", "Pratham HD (HI Male)"),
-        HI_FEMALE("hi_female.onnx", "hi_female_tokens.txt", "Priyamvada HD (HI Female)")
+        EN_MALE("en_male.onnx", "en_male_tokens.txt", "Ryan HD"),
+        EN_FEMALE("en_female.onnx", "en_female_tokens.txt", "Lessac HD"),
+        HI_MALE("hi_male.onnx", "hi_male_tokens.txt", "Pratham HD"),
+        HI_FEMALE("hi_female.onnx", "hi_female_tokens.txt", "Priyamvada HD")
     }
 
     private val engines = ConcurrentHashMap<VoiceSlot, OfflineTts>()
@@ -28,7 +30,7 @@ class SherpaTtsManager(private val context: Context) {
     @Volatile private var stopRequested = false
     @Volatile var isAssetsReady = false
         private set
-    @Volatile var lastError = "None"
+    @Volatile var lastError = "OK"
         private set
 
     fun hasBundledModels(): Boolean {
@@ -46,7 +48,7 @@ class SherpaTtsManager(private val context: Context) {
             if (isAssetsReady) return true
             return try {
                 val baseDir = File(context.filesDir, "sherpa_v8_hd")
-                val marker = File(baseDir, ".extracted_v8_ok")
+                val marker = File(baseDir, ".extracted_v81_ok")
                 if (!marker.exists()) {
                     baseDir.mkdirs()
                     copyAssetFolder("sherpa", baseDir)
@@ -55,7 +57,7 @@ class SherpaTtsManager(private val context: Context) {
                 isAssetsReady = true
                 true
             } catch (e: Exception) {
-                lastError = "AssetExtract: ${e.message}"
+                lastError = "AssetErr: ${e.message}"
                 false
             }
         }
@@ -66,9 +68,7 @@ class SherpaTtsManager(private val context: Context) {
         if (entries.isEmpty()) {
             destDir.parentFile?.mkdirs()
             context.assets.open(assetPath).use { input ->
-                FileOutputStream(destDir).use { output ->
-                    input.copyTo(output, bufferSize = 32768)
-                }
+                FileOutputStream(destDir).use { output -> input.copyTo(output, 32768) }
             }
         } else {
             destDir.mkdirs()
@@ -91,32 +91,27 @@ class SherpaTtsManager(private val context: Context) {
                 val espeakDir = File(baseDir, "espeak-ng-data")
 
                 if (!modelFile.exists() || !tokensFile.exists()) {
-                    lastError = "Missing model: ${slot.onnxFile}"
+                    lastError = "Missing ${slot.onnxFile}"
                     return null
                 }
 
-                // HD वॉइस क्लैरिटी के लिए संतुलित VITS ट्यूनिंग
                 val vitsConfig = OfflineTtsVitsModelConfig(
                     model = modelFile.absolutePath,
                     tokens = tokensFile.absolutePath,
                     dataDir = if (espeakDir.exists()) espeakDir.absolutePath else ""
-                ).apply {
-                    noiseScale = 0.55f
-                    noiseScaleW = 0.72f
-                }
-
+                )
                 val modelConfig = OfflineTtsModelConfig(
                     vits = vitsConfig,
                     numThreads = 2,
                     debug = false,
                     provider = "cpu"
                 )
-                val config = OfflineTtsConfig(model = modelConfig)
-                val tts = OfflineTts(config = config)
+                val tts = OfflineTts(config = OfflineTtsConfig(model = modelConfig))
                 engines[slot] = tts
+                lastError = "OK"
                 tts
             } catch (e: Throwable) {
-                lastError = "EngineInit(${slot.name}): ${e.message}"
+                lastError = "InitErr(${slot.name}): ${e.message}"
                 null
             }
         }
@@ -144,53 +139,51 @@ class SherpaTtsManager(private val context: Context) {
 
         return try {
             val audio = engine.generate(text = clean, sid = 0, speed = speed.coerceIn(0.6f, 2.0f))
-            if (stopRequested || audio.samples.isEmpty()) return true
-            val enhancedSamples = enhanceStudioClarity(audio.samples)
-            playFloatSamplesBlocking(enhancedSamples, audio.sampleRate, pitchFactor)
+            if (stopRequested || audio.samples.isEmpty()) {
+                lastError = "EmptyAudio"
+                return false
+            }
+            playPcm16Blocking(audio.samples, audio.sampleRate, pitchFactor)
             true
         } catch (e: Throwable) {
-            lastError = "SpeakErr: ${e.message}"
+            lastError = "GenErr: ${e.message}"
             false
         }
     }
 
-    // गेम के बैकग्राउंड शोर के ऊपर आवाज़ को साफ़ और दमदार बनाने के लिए सॉफ्ट गेन बूस्ट
-    private fun enhanceStudioClarity(samples: FloatArray): FloatArray {
+    // 16-Bit PCM और USAGE_MEDIA पर पूरा वाक्य खत्म होने तक ऑडियो चलाना
+    private fun playPcm16Blocking(samples: FloatArray, sampleRate: Int, pitchFactor: Float) {
+        stopCurrentTrack()
+
         var maxAmp = 0f
         for (s in samples) {
-            val a = kotlin.math.abs(s)
+            val a = abs(s)
             if (a > maxAmp) maxAmp = a
         }
-        if (maxAmp <= 0.01f) return samples
-        val gain = (0.92f / maxAmp).coerceIn(1.0f, 1.35f)
-        if (gain <= 1.02f) return samples
+        val gain = if (maxAmp > 0.01f) (0.94f / maxAmp).coerceIn(1.0f, 1.40f) else 1.0f
 
-        val out = FloatArray(samples.size)
-        for (i in samples.indices) {
-            out[i] = (samples[i] * gain).coerceIn(-0.98f, 0.98f)
+        val pcm16 = ShortArray(samples.size) { i ->
+            val v = (samples[i] * gain).coerceIn(-1.0f, 1.0f)
+            (v * 32767f).toInt().toShort()
         }
-        return out
-    }
 
-    private fun playFloatSamplesBlocking(samples: FloatArray, sampleRate: Int, pitchFactor: Float) {
-        stopCurrentTrack()
         val adjustedRate = (sampleRate * pitchFactor.coerceIn(0.93f, 1.07f)).toInt()
         val minBuf = AudioTrack.getMinBufferSize(
             adjustedRate,
             AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_FLOAT
-        ).coerceAtLeast(16384)
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(8192)
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
             .setAudioFormat(
                 AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(adjustedRate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
@@ -201,23 +194,29 @@ class SherpaTtsManager(private val context: Context) {
 
         activeTrack = track
         try {
+            val startMs = SystemClock.elapsedRealtime()
+            val totalDurationMs = (pcm16.size * 1000L) / adjustedRate
             track.play()
+
             var offset = 0
-            val chunkSize = 4096
-            while (offset < samples.size && !stopRequested) {
-                val count = minOf(chunkSize, samples.size - offset)
-                val written = track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
+            val chunkSize = 2048
+            while (offset < pcm16.size && !stopRequested) {
+                val count = minOf(chunkSize, pcm16.size - offset)
+                val written = track.write(pcm16, offset, count, AudioTrack.WRITE_BLOCKING)
                 if (written <= 0) break
                 offset += written
             }
-            if (!stopRequested) {
-                Thread.sleep(100L)
+
+            // ऑडियो बफ़र के पूरी तरह बजने तक प्रतीक्षा करें ताकि अंत के शब्द न कटें
+            while (!stopRequested) {
+                val elapsed = SystemClock.elapsedRealtime() - startMs
+                if (elapsed >= totalDurationMs + 160L) break
+                Thread.sleep(40L)
             }
-        } catch (_: Exception) {
+        } catch (e: Throwable) {
+            lastError = "TrackErr: ${e.message}"
         } finally {
             try {
-                track.pause()
-                track.flush()
                 track.stop()
                 track.release()
             } catch (_: Exception) {}
