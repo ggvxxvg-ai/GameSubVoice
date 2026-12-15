@@ -5,13 +5,18 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.SystemClock
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class SherpaTtsManager(private val context: Context) {
@@ -33,6 +38,17 @@ class SherpaTtsManager(private val context: Context) {
     @Volatile var lastError = "OK"
         private set
 
+    @Volatile private var systemTts: TextToSpeech? = null
+    @Volatile private var systemTtsReady = false
+
+    init {
+        try {
+            systemTts = TextToSpeech(context.applicationContext) { status ->
+                systemTtsReady = (status == TextToSpeech.SUCCESS)
+            }
+        } catch (_: Exception) {}
+    }
+
     fun hasBundledModels(): Boolean {
         return try {
             val list = context.assets.list("sherpa") ?: emptyArray()
@@ -47,8 +63,8 @@ class SherpaTtsManager(private val context: Context) {
         synchronized(initLock) {
             if (isAssetsReady) return true
             return try {
-                val baseDir = File(context.filesDir, "sherpa_v8_hd")
-                val marker = File(baseDir, ".extracted_v81_ok")
+                val baseDir = File(context.filesDir, "sherpa_v82_hd")
+                val marker = File(baseDir, ".extracted_v82_ok")
                 if (!marker.exists()) {
                     baseDir.mkdirs()
                     copyAssetFolder("sherpa", baseDir)
@@ -85,7 +101,7 @@ class SherpaTtsManager(private val context: Context) {
         synchronized(initLock) {
             engines[slot]?.let { return it }
             return try {
-                val baseDir = File(context.filesDir, "sherpa_v8_hd")
+                val baseDir = File(context.filesDir, "sherpa_v82_hd")
                 val modelFile = File(baseDir, slot.onnxFile)
                 val tokensFile = File(baseDir, slot.tokensFile)
                 val espeakDir = File(baseDir, "espeak-ng-data")
@@ -108,7 +124,6 @@ class SherpaTtsManager(private val context: Context) {
                 )
                 val tts = OfflineTts(config = OfflineTtsConfig(model = modelConfig))
                 engines[slot] = tts
-                lastError = "OK"
                 tts
             } catch (e: Throwable) {
                 lastError = "InitErr(${slot.name}): ${e.message}"
@@ -126,6 +141,7 @@ class SherpaTtsManager(private val context: Context) {
     ): Boolean {
         val clean = text.trim()
         if (clean.isEmpty()) return true
+        stopRequested = false
 
         val slot = when {
             isHindi && isFemale -> VoiceSlot.HI_FEMALE
@@ -134,24 +150,76 @@ class SherpaTtsManager(private val context: Context) {
             else -> VoiceSlot.EN_MALE
         }
 
-        val engine = getOrCreateEngine(slot) ?: return false
-        stopRequested = false
+        val engine = getOrCreateEngine(slot)
+        if (engine != null) {
+            try {
+                val audio = engine.generate(text = clean, sid = 0, speed = speed.coerceIn(0.6f, 2.0f))
+                if (!stopRequested && audio.samples.isNotEmpty()) {
+                    lastError = "OK (${slot.label})"
+                    playPcm16Blocking(audio.samples, audio.sampleRate, pitchFactor)
+                    return true
+                }
+            } catch (e: Throwable) {
+                lastError = "GenErr: ${e.message}"
+            }
+        }
+
+        // यदि Sherpa किसी अक्षर पर EmptyAudio दे, तो तुरंत प्राकृतिक Male/Female System TTS से बोलें
+        return speakWithSystemTtsBlocking(clean, isHindi, isFemale, speed)
+    }
+
+    private fun speakWithSystemTtsBlocking(
+        text: String,
+        isHindi: Boolean,
+        isFemale: Boolean,
+        speed: Float
+    ): Boolean {
+        val tts = systemTts ?: return false
+        if (!systemTtsReady || stopRequested) return false
 
         return try {
-            val audio = engine.generate(text = clean, sid = 0, speed = speed.coerceIn(0.6f, 2.0f))
-            if (stopRequested || audio.samples.isEmpty()) {
-                lastError = "EmptyAudio"
-                return false
+            val loc = if (isHindi) Locale("hi", "IN") else Locale.US
+            tts.language = loc
+
+            val offlineVoices = tts.voices
+                ?.filter { it.locale.language == loc.language && !it.isNetworkConnectionRequired }
+                .orEmpty()
+
+            val chosen = if (isFemale) {
+                offlineVoices.firstOrNull {
+                    val n = it.name.lowercase()
+                    n.contains("female") || n.contains("hia") || n.contains("hie") || n.contains("sfg") || n.contains("tpf") || n.contains("iob")
+                }
+            } else {
+                offlineVoices.firstOrNull {
+                    val n = it.name.lowercase()
+                    !n.contains("female") && !n.contains("hia") && !n.contains("hie") && !n.contains("sfg") && !n.contains("tpf")
+                }
             }
-            playPcm16Blocking(audio.samples, audio.sampleRate, pitchFactor)
+            if (chosen != null) tts.voice = chosen
+
+            tts.setPitch(if (isFemale) 1.07f else 0.93f)
+            tts.setSpeechRate(speed.coerceIn(0.7f, 2.0f))
+
+            val latch = CountDownLatch(1)
+            val uid = "sys_${System.currentTimeMillis()}"
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) { if (id == uid) latch.countDown() }
+                @Deprecated("Deprecated in Java")
+                override fun onError(id: String?) { if (id == uid) latch.countDown() }
+            })
+
+            lastError = if (isFemale) "System HD Female" else "System HD Male"
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, uid)
+            latch.await(6, TimeUnit.SECONDS)
             true
-        } catch (e: Throwable) {
-            lastError = "GenErr: ${e.message}"
+        } catch (e: Exception) {
+            lastError = "SysErr: ${e.message}"
             false
         }
     }
 
-    // 16-Bit PCM और USAGE_MEDIA पर पूरा वाक्य खत्म होने तक ऑडियो चलाना
     private fun playPcm16Blocking(samples: FloatArray, sampleRate: Int, pitchFactor: Float) {
         stopCurrentTrack()
 
@@ -207,7 +275,6 @@ class SherpaTtsManager(private val context: Context) {
                 offset += written
             }
 
-            // ऑडियो बफ़र के पूरी तरह बजने तक प्रतीक्षा करें ताकि अंत के शब्द न कटें
             while (!stopRequested) {
                 val elapsed = SystemClock.elapsedRealtime() - startMs
                 if (elapsed >= totalDurationMs + 160L) break
@@ -227,6 +294,7 @@ class SherpaTtsManager(private val context: Context) {
     fun stop() {
         stopRequested = true
         stopCurrentTrack()
+        try { systemTts?.stop() } catch (_: Exception) {}
     }
 
     private fun stopCurrentTrack() {
@@ -246,6 +314,7 @@ class SherpaTtsManager(private val context: Context) {
             try { engine.release() } catch (_: Exception) {}
         }
         engines.clear()
+        try { systemTts?.shutdown() } catch (_: Exception) {}
     }
 }
 // === END OF FILE ===
