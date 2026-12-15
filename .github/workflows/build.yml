@@ -1,4 +1,4 @@
-name: Build GameSubVoice v8.0 HD APK
+name: Build GameSubVoice v8.2 HD APK
 
 on:
   push:
@@ -25,12 +25,10 @@ jobs:
           mkdir -p app/libs
           AAR_URL=""
 
-          # 1. Authenticated GitHub API से नवीनतम .aar लिंक खोजें
           AAR_URL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
             "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases?per_page=25" \
             | grep -oE 'https://[^"]+\.aar' | head -n 1 || true)
 
-          # 2. बैकअप 1: Hugging Face (csukuangfj/sherpa-onnx-apk) से .aar खोजें
           if [ -z "$AAR_URL" ]; then
             HF_FILE=$(curl -s "https://huggingface.co/api/models/csukuangfj/sherpa-onnx-apk" \
               | grep -oE '"rfilename":"[^"]+\.aar"' | head -n 1 | cut -d'"' -f4 || true)
@@ -39,7 +37,6 @@ jobs:
             fi
           fi
 
-          # 3. बैकअप 2: Hugging Face (csukuangfj/sherpa-onnx-aar) से .aar खोजें
           if [ -z "$AAR_URL" ]; then
             HF_AAR=$(curl -s "https://huggingface.co/api/models/csukuangfj/sherpa-onnx-aar" \
               | grep -oE '"rfilename":"[^"]+\.aar"' | head -n 1 | cut -d'"' -f4 || true)
@@ -53,11 +50,10 @@ jobs:
             exit 1
           fi
 
-          echo "Downloading AAR: $AAR_URL"
           curl -L --fail -o app/libs/sherpa-onnx.aar "$AAR_URL"
           unzip -tq app/libs/sherpa-onnx.aar
 
-          mkdir -p /tmp/sherpa_dl app/src/main/assets/sherpa
+          mkdir -p /tmp/sherpa_dl app/src/main/assets/sherpa/espeak-ng-data
           cd /tmp/sherpa_dl
 
           download_voice() {
@@ -66,15 +62,14 @@ jobs:
             FALLBACK=$3
             MODEL_NAME="$PRIMARY"
             if ! curl -L --fail -o "${PRIMARY}.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/${PRIMARY}.tar.bz2"; then
-              echo "Fallback to $FALLBACK"
               MODEL_NAME="$FALLBACK"
               curl -L --fail -o "${FALLBACK}.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/${FALLBACK}.tar.bz2"
             fi
             tar -xjf "${MODEL_NAME}.tar.bz2"
             cp -f "${MODEL_NAME}"/*.onnx "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/${SLOT}.onnx"
             cp -f "${MODEL_NAME}/tokens.txt" "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/${SLOT}_tokens.txt"
-            if [ ! -d "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/espeak-ng-data" ]; then
-              cp -r "${MODEL_NAME}/espeak-ng-data" "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/"
+            if [ -d "${MODEL_NAME}/espeak-ng-data" ]; then
+              cp -rf "${MODEL_NAME}/espeak-ng-data/"* "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/espeak-ng-data/"
             fi
           }
 
@@ -95,9 +90,8 @@ jobs:
             gradle assembleDebug
           fi
 
-      - name: Upload GameSubVoice v8.0 APK
+      - name: Upload GameSubVoice v8.2 APK
         uses: actions/upload-artifact@v4
         with:
-          name: GameSubVoice-v8.0-HD-HindiDub
+          name: GameSubVoice-v8.2-HD-HindiDub
           path: app/build/outputs/apk/debug/app-debug.apk
-          
