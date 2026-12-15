@@ -1,4 +1,4 @@
-name: Build GameSubVoice APK
+name: Build GameSubVoice v8.0 HD APK
 
 on:
   push:
@@ -8,8 +8,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout Code
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -18,17 +19,50 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+      - name: Download Sherpa-ONNX AAR & High-Quality Male-Female Models
+        run: |
+          mkdir -p app/libs
+          curl -L --fail -o app/libs/sherpa-onnx.aar \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.10.30/sherpa-onnx-1.10.30.aar" || {
+            AAR_URL=$(curl -s https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/latest | grep -oE 'https://[^"]+\.aar' | head -n 1)
+            curl -L --fail -o app/libs/sherpa-onnx.aar "$AAR_URL"
+          }
+
+          mkdir -p /tmp/sherpa_dl app/src/main/assets/sherpa
+          cd /tmp/sherpa_dl
+
+          download_voice() {
+            SLOT=$1
+            PRIMARY=$2
+            FALLBACK=$3
+            MODEL_NAME="$PRIMARY"
+            if ! curl -L --fail -o "${PRIMARY}.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/${PRIMARY}.tar.bz2"; then
+              echo "Fallback to $FALLBACK"
+              MODEL_NAME="$FALLBACK"
+              curl -L --fail -o "${FALLBACK}.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/${FALLBACK}.tar.bz2"
+            fi
+            tar -xjf "${MODEL_NAME}.tar.bz2"
+            cp "${MODEL_NAME}"/*.onnx "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/${SLOT}.onnx"
+            cp "${MODEL_NAME}/tokens.txt" "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/${SLOT}_tokens.txt"
+            if [ ! -d "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/espeak-ng-data" ]; then
+              cp -r "${MODEL_NAME}/espeak-ng-data" "$GITHUB_WORKSPACE/app/src/main/assets/sherpa/"
+            fi
+          }
+
+          download_voice "en_male" "vits-piper-en_US-ryan-high" "vits-piper-en_US-ryan-medium"
+          download_voice "en_female" "vits-piper-en_US-lessac-high" "vits-piper-en_US-amy-medium"
+          download_voice "hi_male" "vits-piper-hi_IN-pratham-medium" "vits-piper-hi_IN-rohan-medium"
+          download_voice "hi_female" "vits-piper-hi_IN-priyamvada-medium" "vits-piper-hi_IN-priyamvada-medium"
+
+      - name: Make Gradlew Executable
+        run: chmod +x ./gradlew
 
       - name: Build Debug APK
-        run: gradle assembleDebug
+        run: ./gradlew assembleDebug
 
-      - name: Upload APK
+      - name: Upload GameSubVoice v8.0 APK
         uses: actions/upload-artifact@v4
         with:
-          name: GameSubVoice-APK
+          name: GameSubVoice-v8.0-HD-HindiDub
           path: app/build/outputs/apk/debug/app-debug.apk
           
