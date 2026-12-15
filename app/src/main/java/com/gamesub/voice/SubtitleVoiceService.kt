@@ -47,8 +47,8 @@ class SubtitleVoiceService : Service() {
         const val EXTRA_ENGINE_PKG = "EXTRA_ENGINE_PKG"
         const val EXTRA_MALE_VOICE = "EXTRA_MALE_VOICE"
         const val EXTRA_FEMALE_VOICE = "EXTRA_FEMALE_VOICE"
-        private const val CHANNEL_ID = "game_sub_voice_v62"
-        private const val NOTIFICATION_ID = 762
+        private const val CHANNEL_ID = "game_sub_voice_v63"
+        private const val NOTIFICATION_ID = 763
 
         fun isFemaleVoiceName(voiceName: String): Boolean {
             val n = voiceName.lowercase()
@@ -71,6 +71,66 @@ class SubtitleVoiceService : Service() {
 
     private data class VoiceProfile(val voiceIndex: Int, val pitch: Float, val rateFactor: Float)
 
+    // एक ही टच में पूरे फ्लोटिंग बार को स्मूद स्लाइड करने वाला कस्टम लेआउट
+    private inner class DraggableBarLayout(context: Context) : LinearLayout(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var startRawX = 0f
+        private var startRawY = 0f
+        private var startParamX = 0
+        private var startParamY = 0
+        private var isDragging = false
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startRawX = ev.rawX
+                    startRawY = ev.rawY
+                    startParamX = barParams.x
+                    startParamY = barParams.y
+                    isDragging = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = abs(ev.rawX - startRawX)
+                    val dy = abs(ev.rawY - startRawY)
+                    if (dx > touchSlop || dy > touchSlop) {
+                        isDragging = true
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startRawX = event.rawX
+                    startRawY = event.rawY
+                    startParamX = barParams.x
+                    startParamY = barParams.y
+                    isDragging = true
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val maxX = (screenWidth - width).coerceAtLeast(0)
+                    val maxY = (screenHeight - height).coerceAtLeast(0)
+                    barParams.x = (startParamX + (event.rawX - startRawX).toInt()).coerceIn(0, maxX)
+                    barParams.y = (startParamY + (event.rawY - startRawY).toInt()).coerceIn(0, maxY)
+                    try {
+                        windowManager.updateViewLayout(this, barParams)
+                    } catch (_: Exception) {}
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
+                    saveOverlayPositions()
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+    }
+
     private lateinit var windowManager: WindowManager
     private lateinit var displayManager: DisplayManager
     private lateinit var audioManager: AudioManager
@@ -88,7 +148,7 @@ class SubtitleVoiceService : Service() {
     @Volatile private var lastFrameCopyMs = 0L
 
     private var subtitleBoxView: FrameLayout? = null
-    private var barContainerView: LinearLayout? = null
+    private var barContainerView: DraggableBarLayout? = null
     private var liveTickerView: TextView? = null
     private lateinit var boxParams: WindowManager.LayoutParams
     private lateinit var barParams: WindowManager.LayoutParams
@@ -109,6 +169,7 @@ class SubtitleVoiceService : Service() {
     @Volatile private var diagSimilarityPct = 0
 
     private var isBoxLocked = false
+    private var isBarCollapsed = false
     private var lastSpokenText = ""
     private var pendingCandidateText = ""
     private var emptyScanCount = 0
@@ -233,16 +294,10 @@ class SubtitleVoiceService : Service() {
         if (oldW == screenWidth && oldH == screenHeight) return
 
         swapImageReaderSurface()
+        restoreOverlayPositions()
 
-        subtitleBoxView?.let { box ->
-            boxParams.width = (screenWidth * 0.78).toInt()
-            boxParams.height = (screenHeight * 0.16).toInt().coerceAtLeast(110)
-            boxParams.x = (screenWidth - boxParams.width) / 2
-            boxParams.y = (screenHeight * 0.76).toInt()
-            try { windowManager.updateViewLayout(box, boxParams) } catch (_: Exception) {}
-        }
         lastSpokenText = ""
-        updateLiveTicker("🔄 Landscape/Screen (${screenWidth}x${screenHeight})")
+        updateLiveTicker("🔄 Screen (${screenWidth}x${screenHeight})")
     }
 
     private fun swapImageReaderSurface() {
@@ -352,15 +407,54 @@ class SubtitleVoiceService : Service() {
         } catch (_: Exception) {}
     }
 
+    // अनलॉक रहने पर हरा बॉक्स साफ़ दिखे और लॉक होने पर पारदर्शी हो जाए
     private fun applyBoxBorderStyle(locked: Boolean) {
         subtitleBoxView?.background = GradientDrawable().apply {
-            setColor(Color.TRANSPARENT)
-            setStroke(
-                if (locked) 2 else 3,
-                Color.parseColor(if (locked) "#4400E676" else "#AA00E676")
-            )
-            cornerRadius = 10f
+            if (locked) {
+                setColor(Color.TRANSPARENT)
+                setStroke(2, Color.parseColor("#4400E676"))
+            } else {
+                setColor(Color.parseColor("#2400E676"))
+                setStroke(5, Color.parseColor("#00E676"))
+            }
+            cornerRadius = 14f
         }
+    }
+
+    private fun saveOverlayPositions() {
+        val orientKey = if (screenWidth > screenHeight) "land" else "port"
+        getSharedPreferences("GameSubPrefs", Context.MODE_PRIVATE).edit().apply {
+            putInt("box_x_$orientKey", boxParams.x)
+            putInt("box_y_$orientKey", boxParams.y)
+            putInt("box_w_$orientKey", boxParams.width)
+            putInt("box_h_$orientKey", boxParams.height)
+            putInt("bar_x_$orientKey", barParams.x)
+            putInt("bar_y_$orientKey", barParams.y)
+            apply()
+        }
+    }
+
+    private fun restoreOverlayPositions() {
+        val orientKey = if (screenWidth > screenHeight) "land" else "port"
+        val p = getSharedPreferences("GameSubPrefs", Context.MODE_PRIVATE)
+
+        val defBoxW = (screenWidth * 0.80).toInt()
+        val defBoxH = (screenHeight * 0.16).toInt().coerceAtLeast(120)
+        val defBoxX = (screenWidth - defBoxW) / 2
+        val defBoxY = (screenHeight * 0.74).toInt()
+
+        boxParams.width = p.getInt("box_w_$orientKey", defBoxW).coerceIn(180, screenWidth)
+        boxParams.height = p.getInt("box_h_$orientKey", defBoxH).coerceIn(75, (screenHeight * 0.65).toInt())
+        boxParams.x = p.getInt("box_x_$orientKey", defBoxX).coerceIn(0, (screenWidth - boxParams.width).coerceAtLeast(0))
+        boxParams.y = p.getInt("box_y_$orientKey", defBoxY).coerceIn(0, (screenHeight - boxParams.height).coerceAtLeast(0))
+
+        val defBarX = (screenWidth * 0.14).toInt()
+        val defBarY = 56
+        barParams.x = p.getInt("bar_x_$orientKey", defBarX).coerceIn(0, (screenWidth - 140).coerceAtLeast(0))
+        barParams.y = p.getInt("bar_y_$orientKey", defBarY).coerceIn(0, (screenHeight - 90).coerceAtLeast(0))
+
+        subtitleBoxView?.let { try { windowManager.updateViewLayout(it, boxParams) } catch (_: Exception) {} }
+        barContainerView?.let { try { windowManager.updateViewLayout(it, barParams) } catch (_: Exception) {} }
     }
 
     private fun setupOverlays() {
@@ -369,40 +463,58 @@ class SubtitleVoiceService : Service() {
         subtitleBoxView = FrameLayout(this)
         applyBoxBorderStyle(false)
 
-        val resizeHandle = View(this).apply {
+        // निचले-दाएँ कोने पर बड़ा और साफ़ रिसाइज़ हैंडल (48x48 px) ताकि उँगली से आसानी से पकड़ा जा सके
+        val resizeHandle = TextView(this).apply {
+            text = "↘"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Color.BLACK)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#CC00E676"))
-                cornerRadius = 6f
+                setColor(Color.parseColor("#00E676"))
+                cornerRadii = floatArrayOf(12f, 12f, 0f, 0f, 12f, 12f, 0f, 0f)
             }
         }
-        subtitleBoxView?.addView(resizeHandle, FrameLayout.LayoutParams(26, 26, Gravity.BOTTOM or Gravity.END))
+        subtitleBoxView?.addView(resizeHandle, FrameLayout.LayoutParams(52, 52, Gravity.BOTTOM or Gravity.END))
 
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
 
         boxParams = WindowManager.LayoutParams(
-            (screenWidth * 0.80).toInt(), (screenHeight * 0.15).toInt(),
+            (screenWidth * 0.80).toInt(), (screenHeight * 0.16).toInt(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (screenWidth * 0.10).toInt(); y = (screenHeight * 0.74).toInt()
+            x = (screenWidth * 0.10).toInt()
+            y = (screenHeight * 0.74).toInt()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
 
+        // हरे बॉक्स को एक ही टच में कहीं भी स्लाइड करने का लॉजिक
         var initX = 0; var initY = 0; var touchX = 0f; var touchY = 0f
         subtitleBoxView?.setOnTouchListener { _, e ->
             if (isBoxLocked) return@setOnTouchListener false
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> { initX = boxParams.x; initY = boxParams.y; touchX = e.rawX; touchY = e.rawY; true }
-                MotionEvent.ACTION_MOVE -> {
-                    boxParams.x = (initX + (e.rawX - touchX).toInt()).coerceIn(0, screenWidth - 100)
-                    boxParams.y = (initY + (e.rawY - touchY).toInt()).coerceIn(0, screenHeight - 60)
-                    windowManager.updateViewLayout(subtitleBoxView, boxParams); true
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initX = boxParams.x; initY = boxParams.y
+                    touchX = e.rawX; touchY = e.rawY
+                    true
                 }
-                MotionEvent.ACTION_UP -> { lastSpokenText = ""; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val maxX = (screenWidth - boxParams.width).coerceAtLeast(0)
+                    val maxY = (screenHeight - boxParams.height).coerceAtLeast(0)
+                    boxParams.x = (initX + (e.rawX - touchX).toInt()).coerceIn(0, maxX)
+                    boxParams.y = (initY + (e.rawY - touchY).toInt()).coerceIn(0, maxY)
+                    windowManager.updateViewLayout(subtitleBoxView, boxParams)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    lastSpokenText = ""
+                    saveOverlayPositions()
+                    true
+                }
                 else -> false
             }
         }
@@ -410,97 +522,178 @@ class SubtitleVoiceService : Service() {
         var initW = 0; var initH = 0
         resizeHandle.setOnTouchListener { _, e ->
             if (isBoxLocked) return@setOnTouchListener false
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> { initW = boxParams.width; initH = boxParams.height; touchX = e.rawX; touchY = e.rawY; true }
-                MotionEvent.ACTION_MOVE -> {
-                    boxParams.width = (initW + (e.rawX - touchX).toInt()).coerceIn(180, screenWidth)
-                    boxParams.height = (initH + (e.rawY - touchY).toInt()).coerceIn(70, screenHeight / 2)
-                    windowManager.updateViewLayout(subtitleBoxView, boxParams); true
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initW = boxParams.width; initH = boxParams.height
+                    touchX = e.rawX; touchY = e.rawY
+                    true
                 }
-                MotionEvent.ACTION_UP -> { lastSpokenText = ""; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val maxW = (screenWidth - boxParams.x).coerceAtLeast(180)
+                    val maxH = (screenHeight - boxParams.y).coerceAtLeast(75)
+                    boxParams.width = (initW + (e.rawX - touchX).toInt()).coerceIn(180, maxW)
+                    boxParams.height = (initH + (e.rawY - touchY).toInt()).coerceIn(75, maxH)
+                    windowManager.updateViewLayout(subtitleBoxView, boxParams)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    lastSpokenText = ""
+                    saveOverlayPositions()
+                    true
+                }
                 else -> false
             }
         }
         windowManager.addView(subtitleBoxView, boxParams)
 
-        barContainerView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+        // पूरी तरह स्लाइड होने वाला फ्लोटिंग कंट्रोल बार
+        barContainerView = DraggableBarLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
         }
 
         val controlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#D9181818")); cornerRadius = 32f; setStroke(2, Color.parseColor("#66FFFFFF"))
+                setColor(Color.parseColor("#E6161616"))
+                cornerRadius = 36f
+                setStroke(3, Color.parseColor("#8800E676"))
             }
-            setPadding(16, 8, 16, 8)
+            setPadding(16, 10, 16, 10)
+        }
+
+        // बाईं ओर स्लाइड ग्रिप आइकन
+        val dragGrip = TextView(this).apply {
+            text = "⋮⋮"
+            setTextColor(Color.parseColor("#00E676"))
+            textSize = 16f
+            setPadding(10, 6, 12, 6)
         }
 
         val btnToggle = TextView(this).apply {
-            text = "⏸"; setTextColor(Color.parseColor("#00E676")); textSize = 13f; setPadding(10, 4, 12, 4)
+            text = "⏸"
+            setTextColor(Color.parseColor("#00E676"))
+            textSize = 15f
+            setPadding(14, 6, 14, 6)
             setOnClickListener {
                 isReadingActive = !isReadingActive
                 text = if (isReadingActive) "⏸" else "▶"
-                if (!isReadingActive) { tts?.stop(); isSpeakingNow = false; updateLiveTicker("⏸ Paused") }
-                else { lastSpokenText = ""; updateLiveTicker("👀 Scanning...") }
+                if (!isReadingActive) {
+                    tts?.stop(); isSpeakingNow = false; updateLiveTicker("⏸ Paused")
+                } else {
+                    lastSpokenText = ""; updateLiveTicker("👀 Scanning...")
+                }
             }
         }
 
         val btnLock = TextView(this).apply {
-            text = "🔓 Lock"; setTextColor(Color.WHITE); textSize = 12f; setPadding(10, 4, 12, 4)
+            text = "🔓 Lock"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setPadding(12, 6, 12, 6)
             setOnClickListener {
                 isBoxLocked = !isBoxLocked
                 text = if (isBoxLocked) "🔒 Locked" else "🔓 Lock"
                 resizeHandle.visibility = if (isBoxLocked) View.GONE else View.VISIBLE
                 applyBoxBorderStyle(isBoxLocked)
-                boxParams.flags = if (isBoxLocked) boxParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                else boxParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                boxParams.flags = if (isBoxLocked) {
+                    boxParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                } else {
+                    boxParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                }
                 windowManager.updateViewLayout(subtitleBoxView, boxParams)
+                saveOverlayPositions()
             }
         }
 
         val btnReset = TextView(this).apply {
-            text = "↻ Reset"; setTextColor(Color.parseColor("#FFD54F")); textSize = 12f; setPadding(10, 4, 12, 4)
+            text = "↻"
+            setTextColor(Color.parseColor("#FFD54F"))
+            textSize = 16f
+            setPadding(14, 6, 14, 6)
             setOnClickListener {
                 lastSpokenText = ""; pendingCandidateText = ""; diagNullFrames = 0
                 updateScreenMetrics(); swapImageReaderSurface()
-                initTtsEngine(); updateLiveTicker("↻ Capture & Voice Reset")
+                initTtsEngine(); updateLiveTicker("↻ Reset Done")
             }
         }
 
         val btnDiag = TextView(this).apply {
-            text = "🩺 Info"; setTextColor(Color.parseColor("#40C4FF")); textSize = 12f; setPadding(10, 4, 12, 4)
+            text = "🩺"
+            setTextColor(Color.parseColor("#40C4FF"))
+            textSize = 15f
+            setPadding(14, 6, 14, 6)
             setOnClickListener { generateAndCopyDiagnosticReport() }
         }
 
+        // बार को छोटा (Collapse) या पूरा बड़ा (Expand) करने वाला प्लस/माइनस बटन
+        val btnCollapse = TextView(this).apply {
+            text = "➖"
+            setTextColor(Color.parseColor("#B0BEC5"))
+            textSize = 14f
+            setPadding(12, 6, 12, 6)
+            setOnClickListener {
+                isBarCollapsed = !isBarCollapsed
+                text = if (isBarCollapsed) "➕" else "➖"
+                val vis = if (isBarCollapsed) View.GONE else View.VISIBLE
+                btnLock.visibility = vis
+                btnReset.visibility = vis
+                btnDiag.visibility = vis
+                liveTickerView?.visibility = vis
+            }
+        }
+
         val btnClose = TextView(this).apply {
-            text = "✕"; setTextColor(Color.parseColor("#FF5252")); textSize = 14f; setPadding(10, 4, 8, 4)
+            text = "✕"
+            setTextColor(Color.parseColor("#FF5252"))
+            textSize = 15f
+            setPadding(12, 6, 10, 6)
             setOnClickListener { stopSelf() }
         }
 
-        controlBar.addView(btnToggle); controlBar.addView(btnLock); controlBar.addView(btnReset)
-        controlBar.addView(btnDiag); controlBar.addView(btnClose)
+        controlBar.addView(dragGrip)
+        controlBar.addView(btnToggle)
+        controlBar.addView(btnLock)
+        controlBar.addView(btnReset)
+        controlBar.addView(btnDiag)
+        controlBar.addView(btnCollapse)
+        controlBar.addView(btnClose)
 
         liveTickerView = TextView(this).apply {
-            text = "🎙️ Natural Voice Dubber तैयार है..."; textSize = 11f; maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END; maxWidth = 720
+            text = "⋮⋮ स्लाइड करके बार व हरा बॉक्स सेट करें"
+            textSize = 11f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = 700
             setTextColor(Color.parseColor("#E0F2F1"))
-            background = GradientDrawable().apply { setColor(Color.parseColor("#B3000000")); cornerRadius = 16f }
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#CC000000"))
+                cornerRadius = 16f
+            }
             setPadding(16, 4, 16, 4)
         }
 
-        barContainerView?.addView(controlBar); barContainerView?.addView(liveTickerView)
+        barContainerView?.addView(controlBar)
+        barContainerView?.addView(liveTickerView)
 
+        // Gravity.TOP or Gravity.START रखने से बार स्क्रीन पर कहीं भी फ्री होकर स्लाइड होता है
         barParams = WindowManager.LayoutParams(
             -2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = 24
+            gravity = Gravity.TOP or Gravity.START
+            x = (screenWidth * 0.14).toInt()
+            y = 56
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
         windowManager.addView(barContainerView, barParams)
+        restoreOverlayPositions()
     }
 
     private fun generateAndCopyDiagnosticReport() {
@@ -516,11 +709,11 @@ class SubtitleVoiceService : Service() {
         }
 
         val report = """
-            [GameSubVoice v6.2 Diagnostic]
+            [GameSubVoice v6.3 Diagnostic]
             Reason: $finalReason
             Engine: ${customEnginePkg.ifEmpty { "Default" }} | CustomM: ${customMaleVoice.ifEmpty { "Auto" }} | CustomF: ${customFemaleVoice.ifEmpty { "Auto" }}
             Frames: $totalFramesReceived | EN(M:${enMaleVoices.size},F:${enFemaleVoices.size}) HI(M:${hiMaleVoices.size},F:${hiFemaleVoices.size})
-            Screen: ${screenWidth}x${screenHeight} | Lang: $langCode
+            Screen: ${screenWidth}x${screenHeight} | Box: (${boxParams.x},${boxParams.y}) ${boxParams.width}x${boxParams.height}
             LastRawOCR: "${diagRawOcr.take(60)}" | LastSpoken: "${lastSpokenText.take(60)}"
         """.trimIndent()
 
@@ -558,7 +751,7 @@ class SubtitleVoiceService : Service() {
         imageReader = reader
 
         virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "SubCaptureV62", screenWidth, screenHeight, screenDensity,
+            "SubCaptureV63", screenWidth, screenHeight, screenDensity,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, captureHandler
         )
         startAutoScanLoop()
@@ -1012,13 +1205,14 @@ class SubtitleVoiceService : Service() {
         if (line.contains('©') || line.contains('®') || line.contains('™')) return true
         val low = line.lowercase().trim()
         val blockedPhrases = listOf(
-            "सबटाइटल पर रखें", "कोने से साइज़", "dialogue actor", "movie & game dubber",
-            "male & female dubber", "natural voice dubber", "subtitles का इंतज़ार", "locked",
-            "reset", "copyright", "(c)", "(r)", "(tm)", "all rights reserved", "rights reserved",
-            "trademark", "rockstar games", "rockstar north", "take-two", "take two",
-            "interactive software", "licensed to", "unauthorized", "duplication", "ported by",
-            "port by", "modded by", "mod by", "loading...", "saving...", "do not turn off",
-            "press any key", "press start", "tap to continue"
+            "स्लाइड करके बार", "सबटाइटल पर रखें", "कोने से साइज़", "dialogue actor",
+            "movie & game dubber", "male & female dubber", "natural voice dubber",
+            "subtitles का इंतज़ार", "locked", "reset", "copyright", "(c)", "(r)", "(tm)",
+            "all rights reserved", "rights reserved", "trademark", "rockstar games",
+            "rockstar north", "take-two", "take two", "interactive software", "licensed to",
+            "unauthorized", "duplication", "ported by", "port by", "modded by", "mod by",
+            "loading...", "saving...", "do not turn off", "press any key", "press start",
+            "tap to continue"
         )
         if (blockedPhrases.any { low.contains(it) }) return true
 
@@ -1125,13 +1319,13 @@ class SubtitleVoiceService : Service() {
     private fun buildNotification(): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "GameSub Voice v6.2", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "GameSub Voice v6.3", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID)
         else @Suppress("DEPRECATION") Notification.Builder(this)
-        return b.setContentTitle("GameSub Voice v6.2 (Voice Studio)")
-            .setContentText("प्राकृतिक मानवीय वॉइस और कस्टम वॉइस इंजन सक्रिय")
+        return b.setContentTitle("GameSub Voice v6.3 (Custom Overlay)")
+            .setContentText("स्लाइड होने वाला बार और कस्टम सबटाइटल बॉक्स सक्रिय")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
     }
 
