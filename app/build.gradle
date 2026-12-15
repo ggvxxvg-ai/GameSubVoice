@@ -9,15 +9,20 @@ android {
 
     defaultConfig {
         applicationId "com.gamesub.voice"
-        minSdk 26
+        minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode 8
+        versionName "8.0"
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 
@@ -29,15 +34,25 @@ android {
     kotlinOptions {
         jvmTarget = '17'
     }
+
+    aaptOptions {
+        noCompress 'onnx', 'txt', 'bin'
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {
+    implementation files('libs/sherpa-onnx.aar')
     implementation 'androidx.core:core-ktx:1.13.1'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.android.material:material:1.12.0'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
-
-    // Offline OCR (English + Hindi दोनों सबटाइटल पढ़ने के लिए)
     implementation 'com.google.mlkit:text-recognition:16.0.1'
     implementation 'com.google.mlkit:text-recognition-devanagari:16.0.1'
+    implementation 'com.google.mlkit:translate:17.0.3'
 }
