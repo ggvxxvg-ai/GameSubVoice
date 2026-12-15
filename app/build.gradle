@@ -11,8 +11,8 @@ android {
         applicationId "com.gamesub.voice"
         minSdk 24
         targetSdk 34
-        versionCode 8
-        versionName "8.0"
+        versionCode 9
+        versionName "9.0"
 
         ndk {
             abiFilters 'arm64-v8a'
@@ -47,7 +47,7 @@ android {
 }
 
 dependencies {
-    implementation files('libs/sherpa-onnx.aar')
+    implementation fileTree(dir: 'libs', include: ['*.aar'])
     implementation 'androidx.core:core-ktx:1.13.1'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.android.material:material:1.12.0'
