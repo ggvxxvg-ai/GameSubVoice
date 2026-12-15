@@ -6,12 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioManager
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +38,7 @@ class MainActivity : AppCompatActivity() {
 
     private var sherpaPreview: SherpaTtsManager? = null
     private var translatorPreview: SubtitleTranslator? = null
+    private var backupTts: TextToSpeech? = null
     private lateinit var translatorStatusText: TextView
 
     private val screenCaptureLauncher = registerForActivityResult(
@@ -43,6 +46,7 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             sherpaPreview?.stop()
+            backupTts?.stop()
             savePreferences()
             val serviceIntent = Intent(this, SubtitleVoiceService::class.java).apply {
                 action = SubtitleVoiceService.ACTION_START
@@ -80,11 +84,9 @@ class MainActivity : AppCompatActivity() {
         sherpaPreview = SherpaTtsManager(applicationContext)
         Thread { sherpaPreview?.prepareAssetsIfNeeded() }.start()
         translatorPreview = SubtitleTranslator()
+        backupTts = TextToSpeech(applicationContext) { }
 
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#121212"))
-        }
-
+        val scroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#121212")) }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(44, 36, 44, 48)
@@ -92,7 +94,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "GameSub Voice v8.0"
+            text = "GameSub Voice v8.1"
             textSize = 22f
             setTextColor(Color.parseColor("#00E676"))
             setPadding(0, 0, 0, 4)
@@ -106,7 +108,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, 14)
         }
 
-        // HD Voices और EN->HI Translator कार्ड
         val studioCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#1B2624"))
@@ -153,10 +154,7 @@ class MainActivity : AppCompatActivity() {
             text = "🧠 Use Built-in HD Sherpa-ONNX Voices"
             setTextColor(Color.WHITE)
             isChecked = useBuiltInSherpa
-            setOnCheckedChangeListener { _, isChecked ->
-                useBuiltInSherpa = isChecked
-                savePreferences()
-            }
+            setOnCheckedChangeListener { _, isChecked -> useBuiltInSherpa = isChecked; savePreferences() }
         }
 
         val btnTestVoices = Button(this).apply {
@@ -185,81 +183,47 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 6, 0, 10)
         }
 
-        val rbAuto = RadioButton(this).apply {
-            text = "Auto (English + Hindi दोनों एक साथ)"
-            setTextColor(Color.WHITE)
-            isChecked = (selectedLang == "AUTO")
-            id = 1
-        }
+        val rbAuto = RadioButton(this).apply { text = "Auto (English + Hindi दोनों एक साथ)"; setTextColor(Color.WHITE); isChecked = (selectedLang == "AUTO"); id = 1 }
+        val rbEnglish = RadioButton(this).apply { text = "Only English (Movies / GTA / PC गेम्स)"; setTextColor(Color.WHITE); isChecked = (selectedLang == "EN"); id = 2 }
+        val rbHindi = RadioButton(this).apply { text = "Only Hindi (हिंदी मूवी व गेम सबटाइटल्स)"; setTextColor(Color.WHITE); isChecked = (selectedLang == "HI"); id = 3 }
 
-        val rbEnglish = RadioButton(this).apply {
-            text = "Only English (Movies / GTA / PC गेम्स)"
-            setTextColor(Color.WHITE)
-            isChecked = (selectedLang == "EN")
-            id = 2
-        }
-
-        val rbHindi = RadioButton(this).apply {
-            text = "Only Hindi (हिंदी मूवी व गेम सबटाइटल्स)"
-            setTextColor(Color.WHITE)
-            isChecked = (selectedLang == "HI")
-            id = 3
-        }
-
-        radioGroup.addView(rbAuto)
-        radioGroup.addView(rbEnglish)
-        radioGroup.addView(rbHindi)
+        radioGroup.addView(rbAuto); radioGroup.addView(rbEnglish); radioGroup.addView(rbHindi)
         radioGroup.setOnCheckedChangeListener { _, checkedId ->
-            selectedLang = when (checkedId) {
-                2 -> "EN"
-                3 -> "HI"
-                else -> "AUTO"
-            }
+            selectedLang = when (checkedId) { 2 -> "EN"; 3 -> "HI"; else -> "AUTO" }
             savePreferences()
         }
 
         val dualGenderCheck = CheckBox(this).apply {
             text = "👨👩 Separate Male & Female Voices (बातचीत को बाँटकर बोलें)"
-            setTextColor(Color.parseColor("#80CBC4"))
-            isChecked = dualGenderMode
-            setPadding(0, 4, 0, 6)
+            setTextColor(Color.parseColor("#80CBC4")); isChecked = dualGenderMode; setPadding(0, 4, 0, 6)
             setOnCheckedChangeListener { _, isChecked -> dualGenderMode = isChecked; savePreferences() }
         }
 
         val cinemaCheck = CheckBox(this).apply {
             text = "🎬 Cinema Dub Mode (मूवी में नाम बोले बिना आवाज़ बदलें)"
-            setTextColor(Color.parseColor("#E0E0E0"))
-            isChecked = cinemaMode
-            setPadding(0, 4, 0, 6)
+            setTextColor(Color.parseColor("#E0E0E0")); isChecked = cinemaMode; setPadding(0, 4, 0, 6)
             setOnCheckedChangeListener { _, isChecked -> cinemaMode = isChecked; savePreferences() }
         }
 
         val uncensoredCheck = CheckBox(this).apply {
             text = "🔥 Uncensored & Action Mode (GTA/मूवी के स्लैंग व तेज़ लाइनें पढ़ें)"
-            setTextColor(Color.parseColor("#FF8A80"))
-            isChecked = uncensoredActionMode
-            setPadding(0, 4, 0, 6)
+            setTextColor(Color.parseColor("#FF8A80")); isChecked = uncensoredActionMode; setPadding(0, 4, 0, 6)
             setOnCheckedChangeListener { _, isChecked -> uncensoredActionMode = isChecked; savePreferences() }
         }
 
         val contrastCheck = CheckBox(this).apply {
             text = "✨ Subtitle Boost (हल्के व रंगीन सबटाइटल साफ़ करें)"
-            setTextColor(Color.parseColor("#E0E0E0"))
-            isChecked = highContrastMode
-            setPadding(0, 4, 0, 12)
+            setTextColor(Color.parseColor("#E0E0E0")); isChecked = highContrastMode; setPadding(0, 4, 0, 12)
             setOnCheckedChangeListener { _, isChecked -> highContrastMode = isChecked; savePreferences() }
         }
 
         val speedText = TextView(this).apply {
             text = String.format(Locale.US, "वॉइस स्पीड: %.2fx", speechRate)
-            setTextColor(Color.WHITE)
-            textSize = 15f
+            setTextColor(Color.WHITE); textSize = 15f
         }
 
         val speedSeekBar = SeekBar(this).apply {
-            max = 12
-            progress = ((speechRate - 0.8f) / 0.1f).toInt().coerceIn(0, 12)
-            setPadding(0, 8, 0, 16)
+            max = 12; progress = ((speechRate - 0.8f) / 0.1f).toInt().coerceIn(0, 12); setPadding(0, 8, 0, 16)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     speechRate = 0.8f + (progress * 0.1f)
@@ -273,18 +237,13 @@ class MainActivity : AppCompatActivity() {
 
         val btnStart = Button(this).apply {
             text = "▶ Start Movie & Game Reader"
-            setBackgroundColor(Color.parseColor("#00C853"))
-            setTextColor(Color.BLACK)
-            textSize = 16f
-            setPadding(36, 22, 36, 22)
+            setBackgroundColor(Color.parseColor("#00C853")); setTextColor(Color.BLACK); textSize = 16f; setPadding(36, 22, 36, 22)
             setOnClickListener { checkOverlayAndStart() }
         }
 
         val btnStop = Button(this).apply {
             text = "■ Stop Service"
-            setBackgroundColor(Color.parseColor("#D50000"))
-            setTextColor(Color.WHITE)
-            textSize = 14f
+            setBackgroundColor(Color.parseColor("#D50000")); setTextColor(Color.WHITE); textSize = 14f
             layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = 14 }
             setOnClickListener {
                 stopService(Intent(this@MainActivity, SubtitleVoiceService::class.java))
@@ -292,70 +251,77 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        root.addView(title)
-        root.addView(desc)
-        root.addView(studioCard)
-        root.addView(langLabel)
-        root.addView(radioGroup)
-        root.addView(dualGenderCheck)
-        root.addView(cinemaCheck)
-        root.addView(uncensoredCheck)
-        root.addView(contrastCheck)
-        root.addView(speedText)
-        root.addView(speedSeekBar)
-        root.addView(btnStart)
-        root.addView(btnStop)
+        root.addView(title); root.addView(desc); root.addView(studioCard); root.addView(langLabel); root.addView(radioGroup)
+        root.addView(dualGenderCheck); root.addView(cinemaCheck); root.addView(uncensoredCheck); root.addView(contrastCheck)
+        root.addView(speedText); root.addView(speedSeekBar); root.addView(btnStart); root.addView(btnStop)
 
         scroll.addView(root)
         setContentView(scroll)
 
-        translatorPreview?.checkAndDownloadModel { _, msg ->
-            runOnUiThread { translatorStatusText.text = msg }
-        }
+        translatorPreview?.checkAndDownloadModel { _, msg -> runOnUiThread { translatorStatusText.text = msg } }
     }
 
     private fun runHdDubbingTest() {
         val mgr = sherpaPreview ?: return
         val tr = translatorPreview
         mgr.stop()
-        Toast.makeText(this, "HD आवाज़ और EN→HI अनुवाद टेस्ट हो रहा है...", Toast.LENGTH_SHORT).show()
+        backupTts?.stop()
+
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val vol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        if (vol == 0) {
+            Toast.makeText(this, "⚠️ फ़ोन का Media Volume 0 है! कृपया आवाज़ बढ़ाएँ", Toast.LENGTH_LONG).show()
+        }
 
         CoroutineScope(Dispatchers.IO).launch {
-            if (translateEnToHi && tr != null) {
-                val sampleEnMale = "Carl, get in the car right now!"
-                val sampleEnFemale = "Where are we going? Be careful!"
-                val hiMale = tr.translateEnToHi(sampleEnMale)
-                val hiFemale = tr.translateEnToHi(sampleEnFemale)
-                withContext(Dispatchers.Main) {
-                    translatorStatusText.text = "🎬 Test: $hiMale | $hiFemale"
-                }
-                mgr.speakBlocking(hiMale, isHindi = true, isFemale = false, speed = speechRate)
-                Thread.sleep(240L)
-                mgr.speakBlocking(hiFemale, isHindi = true, isFemale = true, speed = speechRate)
+            val useHindi = translateEnToHi || selectedLang == "HI"
+            val lineMale = if (translateEnToHi && tr != null) {
+                tr.translateEnToHi("Carl, get in the car right now!")
+            } else if (selectedLang == "HI") {
+                "कार्ल, अभी गाड़ी में बैठो!"
             } else {
-                mgr.speakBlocking(
-                    "Hey Carl, this is Ryan speaking in high definition neural voice.",
-                    isHindi = false, isFemale = false, speed = speechRate
-                )
-                Thread.sleep(240L)
-                mgr.speakBlocking(
-                    "And I am Lessac, speaking in a clear studio female voice!",
-                    isHindi = false, isFemale = true, speed = speechRate
-                )
+                "Hey Carl, this is Ryan speaking in high definition neural voice."
+            }
+
+            val lineFemale = if (translateEnToHi && tr != null) {
+                tr.translateEnToHi("Where are we going? Be careful!")
+            } else if (selectedLang == "HI") {
+                "हम कहाँ जा रहे हैं? सावधान रहना!"
+            } else {
+                "And I am Lessac, speaking in a clear studio female voice!"
+            }
+
+            withContext(Dispatchers.Main) {
+                translatorStatusText.text = "⏳ आवाज़ तैयार हो रही है: $lineMale"
+            }
+
+            val ok1 = if (useBuiltInSherpa) mgr.speakBlocking(lineMale, useHindi, isFemale = false, speed = speechRate) else false
+            if (ok1) {
+                Thread.sleep(220L)
+                mgr.speakBlocking(lineFemale, useHindi, isFemale = true, speed = speechRate)
+                withContext(Dispatchers.Main) {
+                    translatorStatusText.text = "🔊 बोला गया: $lineMale | $lineFemale"
+                }
+            } else {
+                // यदि किसी कारणवश Sherpa में एरर आए, तो उसका कारण दिखाएँ और बैकअप आवाज़ चलाएँ
+                val err = mgr.lastError
+                withContext(Dispatchers.Main) {
+                    translatorStatusText.text = "⚠️ Sherpa ($err) — Backup Voice चल रही है"
+                    backupTts?.language = if (useHindi) Locale("hi", "IN") else Locale.US
+                    backupTts?.setPitch(0.95f)
+                    backupTts?.setSpeechRate(speechRate)
+                    backupTts?.speak(lineMale, TextToSpeech.QUEUE_FLUSH, null, "b1")
+                }
             }
         }
     }
 
     private fun savePreferences() {
         getSharedPreferences("GameSubPrefs", Context.MODE_PRIVATE).edit().apply {
-            putString("lang", selectedLang)
-            putFloat("speed", speechRate)
-            putBoolean("contrast", highContrastMode)
-            putBoolean("gender", dualGenderMode)
-            putBoolean("cinema", cinemaMode)
-            putBoolean("uncensored", uncensoredActionMode)
-            putBoolean("useSherpa", useBuiltInSherpa)
-            putBoolean("translateEnToHi", translateEnToHi)
+            putString("lang", selectedLang); putFloat("speed", speechRate)
+            putBoolean("contrast", highContrastMode); putBoolean("gender", dualGenderMode)
+            putBoolean("cinema", cinemaMode); putBoolean("uncensored", uncensoredActionMode)
+            putBoolean("useSherpa", useBuiltInSherpa); putBoolean("translateEnToHi", translateEnToHi)
             apply()
         }
     }
@@ -378,7 +344,6 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
-
         val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             pm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
@@ -391,6 +356,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         sherpaPreview?.releaseAll()
         translatorPreview?.close()
+        try { backupTts?.stop(); backupTts?.shutdown() } catch (_: Exception) {}
         super.onDestroy()
     }
 }
