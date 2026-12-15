@@ -2,7 +2,6 @@ package com.gamesub.voice
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,13 +12,15 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.speech.tts.TextToSpeech
-import android.speech.tts.Voice
 import android.view.Gravity
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -30,21 +31,18 @@ class MainActivity : AppCompatActivity() {
     private var dualGenderMode = true
     private var cinemaMode = true
     private var uncensoredActionMode = true
+    private var useBuiltInSherpa = true
+    private var translateEnToHi = true
 
-    private var selectedEnginePkg = ""
-    private var selectedMaleVoice = ""
-    private var selectedFemaleVoice = ""
-
-    private var previewTts: TextToSpeech? = null
-    private lateinit var btnEnginePicker: Button
-    private lateinit var btnMalePicker: Button
-    private lateinit var btnFemalePicker: Button
+    private var sherpaPreview: SherpaTtsManager? = null
+    private var translatorPreview: SubtitleTranslator? = null
+    private lateinit var translatorStatusText: TextView
 
     private val screenCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            previewTts?.stop()
+            sherpaPreview?.stop()
             savePreferences()
             val serviceIntent = Intent(this, SubtitleVoiceService::class.java).apply {
                 action = SubtitleVoiceService.ACTION_START
@@ -56,12 +54,11 @@ class MainActivity : AppCompatActivity() {
                 putExtra(SubtitleVoiceService.EXTRA_ACTING, dualGenderMode)
                 putExtra(SubtitleVoiceService.EXTRA_CINEMA_MODE, cinemaMode)
                 putExtra(SubtitleVoiceService.EXTRA_UNCENSORED, uncensoredActionMode)
-                putExtra(SubtitleVoiceService.EXTRA_ENGINE_PKG, selectedEnginePkg)
-                putExtra(SubtitleVoiceService.EXTRA_MALE_VOICE, selectedMaleVoice)
-                putExtra(SubtitleVoiceService.EXTRA_FEMALE_VOICE, selectedFemaleVoice)
+                putExtra(SubtitleVoiceService.EXTRA_USE_SHERPA, useBuiltInSherpa)
+                putExtra(SubtitleVoiceService.EXTRA_TRANSLATE_EN_TO_HI, translateEnToHi)
             }
             ContextCompat.startForegroundService(this, serviceIntent)
-            Toast.makeText(this, "Natural Voice Dubber तैयार है!", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "HD Hindi & English Dubber तैयार है!", Toast.LENGTH_LONG).show()
             moveTaskToBack(true)
         } else {
             Toast.makeText(this, "स्क्रीन कैप्चर की अनुमति आवश्यक है", Toast.LENGTH_SHORT).show()
@@ -80,85 +77,102 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        sherpaPreview = SherpaTtsManager(applicationContext)
+        Thread { sherpaPreview?.prepareAssetsIfNeeded() }.start()
+        translatorPreview = SubtitleTranslator()
+
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#121212"))
         }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(44, 38, 44, 48)
+            setPadding(44, 36, 44, 48)
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
         val title = TextView(this).apply {
-            text = "GameSub Voice v6.2"
+            text = "GameSub Voice v8.0"
             textSize = 22f
             setTextColor(Color.parseColor("#00E676"))
             setPadding(0, 0, 0, 4)
         }
 
         val desc = TextView(this).apply {
-            text = "Natural Human-Like Voices • Custom TTS Engine & Voice Studio"
+            text = "HD Neural Voices + Live English → Hindi Voice Dubbing"
             textSize = 13f
             setTextColor(Color.parseColor("#BBBBBB"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 18)
+            setPadding(0, 0, 0, 14)
         }
 
-        val studioBox = LinearLayout(this).apply {
+        // HD Voices और EN->HI Translator कार्ड
+        val studioCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#1E1E1E"))
-            setPadding(24, 20, 24, 20)
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 18 }
+            setBackgroundColor(Color.parseColor("#1B2624"))
+            setPadding(24, 18, 24, 18)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 14 }
         }
 
-        val studioTitle = TextView(this).apply {
-            text = "🎙️ Voice Studio (डाउनलोड की गई आवाज़ें चुनें)"
-            textSize = 14f
-            setTextColor(Color.parseColor("#40C4FF"))
+        val hasModels = sherpaPreview?.hasBundledModels() == true
+        val voiceStatusLabel = TextView(this).apply {
+            text = if (hasModels) {
+                "✅ 4 HD Neural Voices Ready:\n👨 Ryan HD & Pratham HD  |  👩 Lessac HD & Priyamvada HD"
+            } else {
+                "⚠️ Sherpa मॉडल नहीं मिले (System TTS बैकअप सक्रिय)"
+            }
+            textSize = 12f
+            setTextColor(Color.parseColor("#A5D6A7"))
+            setPadding(0, 0, 0, 8)
+        }
+
+        translatorStatusText = TextView(this).apply {
+            text = translatorPreview?.statusMessage ?: "ऑफलाइन EN→HI डिक्शनरी जाँची जा रही है..."
+            textSize = 12f
+            setTextColor(Color.parseColor("#80DEEA"))
             setPadding(0, 0, 0, 10)
         }
 
-        btnEnginePicker = Button(this).apply {
-            text = if (selectedEnginePkg.isEmpty()) "⚙️ Voice Engine: System Default" else "⚙️ Engine: $selectedEnginePkg"
-            setBackgroundColor(Color.parseColor("#2C2C2C"))
+        val translateCheck = CheckBox(this).apply {
+            text = "🌐 Translate English Subtitles → Hindi Voice (अंग्रेज़ी सबटाइटल को हिंदी में बोलें)"
+            setTextColor(Color.parseColor("#FFD54F"))
+            isChecked = translateEnToHi
+            setPadding(0, 4, 0, 6)
+            setOnCheckedChangeListener { _, isChecked ->
+                translateEnToHi = isChecked
+                savePreferences()
+                if (isChecked) {
+                    translatorPreview?.checkAndDownloadModel { _, msg ->
+                        runOnUiThread { translatorStatusText.text = msg }
+                    }
+                }
+            }
+        }
+
+        val sherpaCheck = CheckBox(this).apply {
+            text = "🧠 Use Built-in HD Sherpa-ONNX Voices"
             setTextColor(Color.WHITE)
-            textSize = 13f
-            setOnClickListener { showEnginePickerDialog() }
+            isChecked = useBuiltInSherpa
+            setOnCheckedChangeListener { _, isChecked ->
+                useBuiltInSherpa = isChecked
+                savePreferences()
+            }
         }
 
-        btnMalePicker = Button(this).apply {
-            text = if (selectedMaleVoice.isEmpty()) "👨 Male Voice: Auto Best" else "👨 Male: ${selectedMaleVoice.takeLast(16)}"
-            setBackgroundColor(Color.parseColor("#263238"))
-            setTextColor(Color.parseColor("#80CBC4"))
-            textSize = 13f
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 }
-            setOnClickListener { showVoicePickerDialog(isFemaleTarget = false) }
+        val btnTestVoices = Button(this).apply {
+            text = "🔊 Test HD Male & Female + EN→HI Dub"
+            setBackgroundColor(Color.parseColor("#00695C"))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10 }
+            setOnClickListener { runHdDubbingTest() }
         }
 
-        btnFemalePicker = Button(this).apply {
-            text = if (selectedFemaleVoice.isEmpty()) "👩 Female Voice: Auto Best" else "👩 Female: ${selectedFemaleVoice.takeLast(16)}"
-            setBackgroundColor(Color.parseColor("#311B29"))
-            setTextColor(Color.parseColor("#F48FB1"))
-            textSize = 13f
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 }
-            setOnClickListener { showVoicePickerDialog(isFemaleTarget = true) }
-        }
-
-        val btnDownloadMore = Button(this).apply {
-            text = "⬇️ Download More HD Offline Voices"
-            setBackgroundColor(Color.parseColor("#1B3B2B"))
-            setTextColor(Color.parseColor("#A5D6A7"))
-            textSize = 12f
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 }
-            setOnClickListener { openTtsDownloadSettings() }
-        }
-
-        studioBox.addView(studioTitle)
-        studioBox.addView(btnEnginePicker)
-        studioBox.addView(btnMalePicker)
-        studioBox.addView(btnFemalePicker)
-        studioBox.addView(btnDownloadMore)
+        studioCard.addView(voiceStatusLabel)
+        studioCard.addView(translatorStatusText)
+        studioCard.addView(translateCheck)
+        studioCard.addView(sherpaCheck)
+        studioCard.addView(btnTestVoices)
 
         val langLabel = TextView(this).apply {
             text = "सबटाइटल भाषा मोड:"
@@ -168,7 +182,7 @@ class MainActivity : AppCompatActivity() {
 
         val radioGroup = RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL
-            setPadding(0, 6, 0, 12)
+            setPadding(0, 6, 0, 10)
         }
 
         val rbAuto = RadioButton(this).apply {
@@ -214,7 +228,7 @@ class MainActivity : AppCompatActivity() {
 
         val cinemaCheck = CheckBox(this).apply {
             text = "🎬 Cinema Dub Mode (मूवी में नाम बोले बिना आवाज़ बदलें)"
-            setTextColor(Color.parseColor("#FFD54F"))
+            setTextColor(Color.parseColor("#E0E0E0"))
             isChecked = cinemaMode
             setPadding(0, 4, 0, 6)
             setOnCheckedChangeListener { _, isChecked -> cinemaMode = isChecked; savePreferences() }
@@ -232,7 +246,7 @@ class MainActivity : AppCompatActivity() {
             text = "✨ Subtitle Boost (हल्के व रंगीन सबटाइटल साफ़ करें)"
             setTextColor(Color.parseColor("#E0E0E0"))
             isChecked = highContrastMode
-            setPadding(0, 4, 0, 14)
+            setPadding(0, 4, 0, 12)
             setOnCheckedChangeListener { _, isChecked -> highContrastMode = isChecked; savePreferences() }
         }
 
@@ -245,7 +259,7 @@ class MainActivity : AppCompatActivity() {
         val speedSeekBar = SeekBar(this).apply {
             max = 12
             progress = ((speechRate - 0.8f) / 0.1f).toInt().coerceIn(0, 12)
-            setPadding(0, 8, 0, 18)
+            setPadding(0, 8, 0, 16)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     speechRate = 0.8f + (progress * 0.1f)
@@ -255,15 +269,6 @@ class MainActivity : AppCompatActivity() {
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
-        }
-
-        val btnTestVoices = Button(this).apply {
-            text = "🔊 Test Natural Male & Female Voice"
-            setBackgroundColor(Color.parseColor("#263238"))
-            setTextColor(Color.parseColor("#40C4FF"))
-            textSize = 14f
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = 16 }
-            setOnClickListener { runVoicePreviewTest() }
         }
 
         val btnStart = Button(this).apply {
@@ -289,7 +294,7 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(title)
         root.addView(desc)
-        root.addView(studioBox)
+        root.addView(studioCard)
         root.addView(langLabel)
         root.addView(radioGroup)
         root.addView(dualGenderCheck)
@@ -298,154 +303,47 @@ class MainActivity : AppCompatActivity() {
         root.addView(contrastCheck)
         root.addView(speedText)
         root.addView(speedSeekBar)
-        root.addView(btnTestVoices)
         root.addView(btnStart)
         root.addView(btnStop)
 
         scroll.addView(root)
         setContentView(scroll)
 
-        reinitPreviewTts(selectedEnginePkg)
-    }
-
-    private fun reinitPreviewTts(enginePkg: String) {
-        try { previewTts?.stop(); previewTts?.shutdown() } catch (_: Exception) {}
-        previewTts = if (enginePkg.isEmpty()) {
-            TextToSpeech(applicationContext) { }
-        } else {
-            TextToSpeech(applicationContext, { }, enginePkg)
+        translatorPreview?.checkAndDownloadModel { _, msg ->
+            runOnUiThread { translatorStatusText.text = msg }
         }
     }
 
-    private fun showEnginePickerDialog() {
-        val engine = previewTts ?: return
-        val installed = engine.engines ?: emptyList()
-        if (installed.isEmpty()) {
-            Toast.makeText(this, "कोई अतिरिक्त TTS इंजन नहीं मिला", Toast.LENGTH_SHORT).show()
-            return
-        }
+    private fun runHdDubbingTest() {
+        val mgr = sherpaPreview ?: return
+        val tr = translatorPreview
+        mgr.stop()
+        Toast.makeText(this, "HD आवाज़ और EN→HI अनुवाद टेस्ट हो रहा है...", Toast.LENGTH_SHORT).show()
 
-        val labels = Array(installed.size + 1) { idx ->
-            if (idx == 0) "System Default TTS Engine"
-            else "${installed[idx - 1].label} (${installed[idx - 1].name})"
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("Voice Engine चुनें (Google / Sherpa-ONNX आदि)")
-            .setItems(labels) { _, which ->
-                if (which == 0) {
-                    selectedEnginePkg = ""
-                    btnEnginePicker.text = "⚙️ Voice Engine: System Default"
-                } else {
-                    val chosen = installed[which - 1]
-                    selectedEnginePkg = chosen.name
-                    btnEnginePicker.text = "⚙️ Engine: ${chosen.label}"
+        CoroutineScope(Dispatchers.IO).launch {
+            if (translateEnToHi && tr != null) {
+                val sampleEnMale = "Carl, get in the car right now!"
+                val sampleEnFemale = "Where are we going? Be careful!"
+                val hiMale = tr.translateEnToHi(sampleEnMale)
+                val hiFemale = tr.translateEnToHi(sampleEnFemale)
+                withContext(Dispatchers.Main) {
+                    translatorStatusText.text = "🎬 Test: $hiMale | $hiFemale"
                 }
-                selectedMaleVoice = ""
-                selectedFemaleVoice = ""
-                btnMalePicker.text = "👨 Male Voice: Auto Best"
-                btnFemalePicker.text = "👩 Female Voice: Auto Best"
-                savePreferences()
-                reinitPreviewTts(selectedEnginePkg)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showVoicePickerDialog(isFemaleTarget: Boolean) {
-        val engine = previewTts ?: return
-        val offlineVoices = engine.voices
-            ?.filter { !it.isNetworkConnectionRequired }
-            ?.sortedWith(compareBy({ it.locale.language }, { -it.quality }, { it.name }))
-            .orEmpty()
-
-        if (offlineVoices.isEmpty()) {
-            Toast.makeText(this, "कोई ऑफलाइन वॉइस पैक नहीं मिला — पहले Download बटन दबाएँ", Toast.LENGTH_LONG).show()
-            return
-        }
-
-        val labels = Array(offlineVoices.size + 1) { idx ->
-            if (idx == 0) "Auto Best (स्वचालित)"
-            else {
-                val v = offlineVoices[idx - 1]
-                val gTag = if (SubtitleVoiceService.isFemaleVoiceName(v.name)) "👩" else "👨"
-                val qTag = if (v.quality >= Voice.QUALITY_HIGH) "HD" else "Std"
-                "$gTag ${v.locale.displayLanguage} (${v.locale.country}) • $qTag • ${v.name.takeLast(14)}"
+                mgr.speakBlocking(hiMale, isHindi = true, isFemale = false, speed = speechRate)
+                Thread.sleep(240L)
+                mgr.speakBlocking(hiFemale, isHindi = true, isFemale = true, speed = speechRate)
+            } else {
+                mgr.speakBlocking(
+                    "Hey Carl, this is Ryan speaking in high definition neural voice.",
+                    isHindi = false, isFemale = false, speed = speechRate
+                )
+                Thread.sleep(240L)
+                mgr.speakBlocking(
+                    "And I am Lessac, speaking in a clear studio female voice!",
+                    isHindi = false, isFemale = true, speed = speechRate
+                )
             }
         }
-
-        AlertDialog.Builder(this)
-            .setTitle(if (isFemaleTarget) "👩 Female Voice चुनें (टैप पर सैंपल बजेगा)" else "👨 Male Voice चुनें (टैप पर सैंपल बजेगा)")
-            .setItems(labels) { _, which ->
-                if (which == 0) {
-                    if (isFemaleTarget) {
-                        selectedFemaleVoice = ""
-                        btnFemalePicker.text = "👩 Female Voice: Auto Best"
-                    } else {
-                        selectedMaleVoice = ""
-                        btnMalePicker.text = "👨 Male Voice: Auto Best"
-                    }
-                } else {
-                    val v = offlineVoices[which - 1]
-                    if (isFemaleTarget) {
-                        selectedFemaleVoice = v.name
-                        btnFemalePicker.text = "👩 Female: ${v.name.takeLast(16)}"
-                    } else {
-                        selectedMaleVoice = v.name
-                        btnMalePicker.text = "👨 Male: ${v.name.takeLast(16)}"
-                    }
-                    engine.voice = v
-                    engine.setPitch(if (isFemaleTarget) 1.05f else 0.95f)
-                    engine.setSpeechRate(speechRate)
-                    val sample = if (v.locale.language == "hi") "नमस्ते, यह मेरी आवाज़ का सैंपल है।" else "Hello, this is how my voice sounds."
-                    engine.speak(sample, TextToSpeech.QUEUE_FLUSH, null, "sample_pick")
-                }
-                savePreferences()
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun openTtsDownloadSettings() {
-        try {
-            startActivity(Intent("com.android.settings.TTS_SETTINGS"))
-        } catch (_: Exception) {
-            try {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            } catch (_: Exception) {
-                Toast.makeText(this, "फ़ोन की Settings → Accessibility → Text-to-speech खोलें", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    private fun runVoicePreviewTest() {
-        val engine = previewTts ?: return
-        val isHindi = selectedLang == "HI"
-        val loc = if (isHindi) Locale("hi", "IN") else Locale.US
-        engine.language = loc
-
-        val voices = engine.voices
-            ?.filter { it.locale.language == loc.language && !it.isNetworkConnectionRequired }
-            .orEmpty()
-
-        val maleVoice = voices.firstOrNull { it.name == selectedMaleVoice }
-            ?: voices.firstOrNull { !SubtitleVoiceService.isFemaleVoiceName(it.name) }
-        val femaleVoice = voices.firstOrNull { it.name == selectedFemaleVoice }
-            ?: voices.firstOrNull { SubtitleVoiceService.isFemaleVoiceName(it.name) }
-
-        if (maleVoice != null) engine.voice = maleVoice
-        engine.setPitch(0.95f)
-        engine.setSpeechRate(speechRate)
-        val line1 = if (isHindi) "नमस्ते, अब मेरी आवाज़ पहले से ज़्यादा प्राकृतिक है।" else "Hey there, my voice sounds much more natural now."
-        engine.speak(line1, TextToSpeech.QUEUE_FLUSH, null, "test_m")
-
-        engine.playSilentUtterance(280L, TextToSpeech.QUEUE_ADD, "test_p")
-
-        if (femaleVoice != null) engine.voice = femaleVoice
-        engine.setPitch(1.05f)
-        engine.setSpeechRate((speechRate * 1.02f).coerceIn(0.8f, 2.0f))
-        val line2 = if (isHindi) "और मैं फीमेल कैरेक्टर की असली आवाज़ में बोल रही हूँ!" else "And I am speaking in a smooth, natural female voice!"
-        engine.speak(line2, TextToSpeech.QUEUE_ADD, null, "test_f")
     }
 
     private fun savePreferences() {
@@ -456,9 +354,8 @@ class MainActivity : AppCompatActivity() {
             putBoolean("gender", dualGenderMode)
             putBoolean("cinema", cinemaMode)
             putBoolean("uncensored", uncensoredActionMode)
-            putString("engine", selectedEnginePkg)
-            putString("maleVoice", selectedMaleVoice)
-            putString("femaleVoice", selectedFemaleVoice)
+            putBoolean("useSherpa", useBuiltInSherpa)
+            putBoolean("translateEnToHi", translateEnToHi)
             apply()
         }
     }
@@ -471,9 +368,8 @@ class MainActivity : AppCompatActivity() {
         dualGenderMode = p.getBoolean("gender", true)
         cinemaMode = p.getBoolean("cinema", true)
         uncensoredActionMode = p.getBoolean("uncensored", true)
-        selectedEnginePkg = p.getString("engine", "") ?: ""
-        selectedMaleVoice = p.getString("maleVoice", "") ?: ""
-        selectedFemaleVoice = p.getString("femaleVoice", "") ?: ""
+        useBuiltInSherpa = p.getBoolean("useSherpa", true)
+        translateEnToHi = p.getBoolean("translateEnToHi", true)
     }
 
     private fun checkOverlayAndStart() {
@@ -493,7 +389,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        try { previewTts?.stop(); previewTts?.shutdown() } catch (_: Exception) {}
+        sherpaPreview?.releaseAll()
+        translatorPreview?.close()
         super.onDestroy()
     }
 }
