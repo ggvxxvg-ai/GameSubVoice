@@ -83,11 +83,17 @@ jobs:
           download_voice "hi_male" "vits-piper-hi_IN-pratham-medium" "vits-piper-hi_IN-rohan-medium"
           download_voice "hi_female" "vits-piper-hi_IN-priyamvada-medium" "vits-piper-hi_IN-priyamvada-medium"
 
-      - name: Make Gradlew Executable
-        run: chmod +x ./gradlew
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug
+          else
+            gradle assembleDebug
+          fi
 
       - name: Upload GameSubVoice v8.0 APK
         uses: actions/upload-artifact@v4
