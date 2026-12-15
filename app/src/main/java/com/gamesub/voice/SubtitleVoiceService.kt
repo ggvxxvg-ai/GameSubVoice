@@ -41,6 +41,7 @@ class SubtitleVoiceService : Service() {
         const val EXTRA_CINEMA_MODE = "EXTRA_CINEMA_MODE"
         const val EXTRA_UNCENSORED = "EXTRA_UNCENSORED"
         const val EXTRA_TRANSLATE_EN_TO_HI = "EXTRA_TRANSLATE_EN_TO_HI"
+        const val EXTRA_NARRATOR_MODE = "EXTRA_NARRATOR_MODE"
         private const val CHANNEL_ID = "game_sub_voice_v90"
         private const val NOTIFICATION_ID = 790
     }
@@ -117,6 +118,7 @@ class SubtitleVoiceService : Service() {
     private var cinemaMode = true
     private var uncensoredActionMode = true
     private var translateEnToHi = true
+    private var smartNarratorMode = false
 
     private lateinit var recognizer: TextRecognizer
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -164,6 +166,7 @@ class SubtitleVoiceService : Service() {
             cinemaMode = intent.getBooleanExtra(EXTRA_CINEMA_MODE, true)
             uncensoredActionMode = intent.getBooleanExtra(EXTRA_UNCENSORED, true)
             translateEnToHi = intent.getBooleanExtra(EXTRA_TRANSLATE_EN_TO_HI, true)
+            smartNarratorMode = intent.getBooleanExtra(EXTRA_NARRATOR_MODE, false)
 
             recognizer = if (langCode == "EN") TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             else TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
@@ -313,6 +316,18 @@ class SubtitleVoiceService : Service() {
                 updateLiveTicker(if (translateEnToHi) "🌐 EN → HI Dub ON" else "🔤 Original Voice")
             }
         }
+        // फ़्लोटिंग बार से ही Narrator और Normal Dub में स्विच करने का बटन
+        val btnNarrator = TextView(this).apply {
+            text = "🎭"
+            setTextColor(if (smartNarratorMode) Color.parseColor("#CE93D8") else Color.GRAY)
+            textSize = 14f; setPadding(10, 6, 10, 6)
+            setOnClickListener {
+                smartNarratorMode = !smartNarratorMode
+                setTextColor(if (smartNarratorMode) Color.parseColor("#CE93D8") else Color.GRAY)
+                lastSpokenText = ""
+                updateLiveTicker(if (smartNarratorMode) "🎭 AI Narrator ON" else "🎙️ Direct Dub ON")
+            }
+        }
         val btnLock = TextView(this).apply {
             text = "🔓 Lock"; setTextColor(Color.WHITE); textSize = 13f; setPadding(10, 6, 10, 6)
             setOnClickListener {
@@ -330,7 +345,7 @@ class SubtitleVoiceService : Service() {
         val btnDiag = TextView(this).apply {
             text = "🩺"; setTextColor(Color.parseColor("#40C4FF")); textSize = 15f; setPadding(12, 6, 12, 6)
             setOnClickListener {
-                val info = "Pack320:${studioManager?.is320MbPackInstalled()} | Frames:$totalFramesReceived | ${studioManager?.lastStatus}"
+                val info = "Pack320:${studioManager?.is320MbPackInstalled()} | Narrator:$smartNarratorMode | Frames:$totalFramesReceived"
                 updateLiveTicker("🩺 $info"); Toast.makeText(this@SubtitleVoiceService, info, Toast.LENGTH_LONG).show()
             }
         }
@@ -339,13 +354,14 @@ class SubtitleVoiceService : Service() {
             setOnClickListener {
                 isBarCollapsed = !isBarCollapsed; text = if (isBarCollapsed) "➕" else "➖"
                 val vis = if (isBarCollapsed) View.GONE else View.VISIBLE
-                btnHindiDub.visibility = vis; btnLock.visibility = vis; btnReset.visibility = vis; btnDiag.visibility = vis; liveTickerView?.visibility = vis
+                btnHindiDub.visibility = vis; btnNarrator.visibility = vis; btnLock.visibility = vis
+                btnReset.visibility = vis; btnDiag.visibility = vis; liveTickerView?.visibility = vis
             }
         }
         val btnClose = TextView(this).apply { text = "✕"; setTextColor(Color.parseColor("#FF5252")); textSize = 15f; setPadding(10, 6, 10, 6); setOnClickListener { stopSelf() } }
 
-        controlBar.addView(dragGrip); controlBar.addView(btnToggle); controlBar.addView(btnHindiDub); controlBar.addView(btnLock)
-        controlBar.addView(btnReset); controlBar.addView(btnDiag); controlBar.addView(btnCollapse); controlBar.addView(btnClose)
+        controlBar.addView(dragGrip); controlBar.addView(btnToggle); controlBar.addView(btnHindiDub); controlBar.addView(btnNarrator)
+        controlBar.addView(btnLock); controlBar.addView(btnReset); controlBar.addView(btnDiag); controlBar.addView(btnCollapse); controlBar.addView(btnClose)
 
         liveTickerView = TextView(this).apply {
             text = "🎙️ Studio Context Dubber v9.0 तैयार"
@@ -413,7 +429,8 @@ class SubtitleVoiceService : Service() {
                             if (processed !== cropped) processed.recycle()
                             cropped.recycle()
 
-                            val turns = SubtitleDialogueProcessor.parseConversationTurns(rawText, uncensoredActionMode)
+                            val preferHindi = translateEnToHi || langCode == "HI"
+                            val turns = SubtitleDialogueProcessor.parseConversationTurns(rawText, uncensoredActionMode, smartNarratorMode, preferHindi)
                             val combined = turns.joinToString(" ") { it.line }.trim()
 
                             if (combined.isEmpty()) {
@@ -422,7 +439,6 @@ class SubtitleVoiceService : Service() {
                                 SubtitleDialogueProcessor.similarityPct(combined, lastSpokenText) < 65
                             ) {
                                 emptyScanCount = 0
-                                // पूरा वाक्य स्थिर होने पर ही बोलें ताकि अधूरे अक्षर न टूटें
                                 if (combined == pendingCandidateText) {
                                     lastSpokenText = combined; pendingCandidateText = ""
                                     val finalTurns = if (translateEnToHi && subtitleTranslator != null) {
@@ -463,11 +479,19 @@ class SubtitleVoiceService : Service() {
                 if (line.isEmpty()) return@forEachIndexed
                 val isHindi = if (langCode == "AUTO") line.any { it in '\u0900'..'\u097F' } else (langCode == "HI")
                 val isFem = dualGenderMode && (turn.gender == SubtitleDialogueProcessor.Gender.FEMALE)
+
+                if (smartNarratorMode && turn.narration.isNotEmpty()) {
+                    val narIsHi = turn.narration.any { it in '\u0900'..'\u097F' }
+                    mgr.speakExpressiveBlocking(turn.narration, narIsHi, isFemale = false, speed = baseSpeechRate * 1.02f)
+                    delay(170L)
+                }
+
                 val hasName = turn.speaker.isNotEmpty() && !turn.speaker.startsWith("TURN_")
                 if (!cinemaMode && dualGenderMode && hasName) {
                     mgr.speakExpressiveBlocking(turn.speaker, isHindi, isFem, baseSpeechRate * 0.95f)
                     delay(140L)
                 }
+
                 mgr.speakExpressiveBlocking(line, isHindi, isFem, baseSpeechRate, turn.isQuestion, turn.isExcited)
                 if (idx < turns.lastIndex) delay(220L)
             }
